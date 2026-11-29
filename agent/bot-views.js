@@ -36,11 +36,13 @@ export async function planView({store,key,page,reader=readSatellite,now=Date.now
  const options = canConfirm ? {reply_markup:confirmationKeyboard(run)} : {};
  if(page!==undefined) return {text:researchDetails(run,page),options};
  if(!canConfirm) return {text:researchText(run),options};
- const current = await reader('/user/subscriptions',{},key,'token');
+ const [current,existing] = await Promise.all([
+  reader('/user/subscriptions',{},key,'token'),store.getActiveResearchPlan(),
+ ]);
  if(!current.ok||!Array.isArray(current.data)||current.data.length<28) {
   return {text:'Не удалось сверить текущие слоты. Попробуйте открыть план ещё раз.',options:{}};
  }
- const rows = assignResearchSlots(run.selected,current.data);
+ const rows = assignResearchSlots(run.selected,current.data,existing?.rows);
  const lines = rows.map(row=>{
   const slot = current.data[row.slot-1];
   const before = `${slot.collectionName} / ${slot.modelNames?.join(', ')||'любая модель'} / ${slot.backdropNames?.join(', ')||'любой фон'}`;

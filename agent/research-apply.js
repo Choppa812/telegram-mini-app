@@ -3,25 +3,30 @@ import { applyPortfolioSlot } from './portfolio.js';
 import {researchToken,confirmationText} from './research-confirmation.js';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const fits=(s,r)=>s.collectionName===r.collection&&same(s.modelNames,[r.model])&&same(s.backdropNames,[r.backdrop]);
-export function assignResearchSlots(selected,slots){
+export function assignResearchSlots(selected,slots,previousRows=[]){
  if(selected.length!==28||slots.length<28||new Set(slots.map(s=>s._id)).size!==slots.length)throw Error('FULL_PLAN_REQUIRED');
  if(selected.some(r=>r.backdrop!=='Black'))throw Error('BLACK_ONLY_PLAN_REQUIRED');
  if(selected.filter(r=>r.collection==='Chill Flame').length>3)throw Error('COLLECTION_LIMIT');
+ const previousIds=new Set(previousRows.map(row=>row.subscriptionId));
+ const existingSlots=slots.filter(slot=>previousIds.has(slot._id));
+ // Extra inactive slots do not change the set managed by an existing plan.
+ const candidates=existingSlots.length===selected.length&&
+  slots.every(slot=>slot.portalsAutobuy!==true||previousIds.has(slot._id))?existingSlots:slots;
  const used=new Set(),assigned=[];
  const active=slots.filter(slot=>slot.portalsAutobuy===true);
  if(active.length>selected.length)throw Error('TOO_MANY_ACTIVE_SLOTS');
  let spare=selected.length-active.length;
  for(const row of selected){
   const exact=active.find(s=>!used.has(s._id)&&fits(s,row))
-   ||(spare>0?slots.find(s=>s.portalsAutobuy!==true&&!used.has(s._id)&&fits(s,row)):null);
+   ||(spare>0?candidates.find(s=>s.portalsAutobuy!==true&&!used.has(s._id)&&fits(s,row)):null);
   if(exact){
    if(exact.portalsAutobuy!==true)spare--;
    used.add(exact._id);assigned.push({row,slot:exact});
   }else assigned.push({row});
  }
  const priority=s=>same(s.backdropNames,['Black'])?(s.portalsAutobuy===true?2:1):0;
- const free=slots.filter(s=>!used.has(s._id)).sort((a,b)=>{
-  if(slots.length>selected.length && Boolean(a.portalsAutobuy)!==Boolean(b.portalsAutobuy))return a.portalsAutobuy?-1:1;
+ const free=candidates.filter(s=>!used.has(s._id)).sort((a,b)=>{
+  if(candidates.length>selected.length && Boolean(a.portalsAutobuy)!==Boolean(b.portalsAutobuy))return a.portalsAutobuy?-1:1;
   return priority(a)-priority(b);
  });
  return assigned.map(({row,slot})=>{
@@ -65,7 +70,7 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
    }
   }
   if(research.preserveExisting&&research.selected.filter(r=>r.retained).some(r=>!response.data.some(s=>fits(s,r)&&s.portalsAutobuy===true&&s.portalsAutobuyQuantity===1&&Math.abs(Number(s.portalsAutobuyMaxPrice)-r.ceiling)<.001)))throw Error('PRESERVED_SLOT_CHANGED');
-  const plan={id:research.id,status:'applying',index:0,rows:assignResearchSlots(research.selected,response.data),results:[]};
+  const plan={id:research.id,status:'applying',index:0,rows:assignResearchSlots(research.selected,response.data,existing?.rows),results:[]};
   if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
   // Publish the canonical plan before the first financial write. Daily uses it
   // instead of the legacy environment plan, so it cannot restore old models.

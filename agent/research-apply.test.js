@@ -24,6 +24,14 @@ test('a 32-slot account uses 28 slots and keeps every active slot in the plan',(
  assert.equal(rows.length,28);
  assert.deepEqual(rows.map(row=>row.slot),Array.from({length:28},(_,i)=>i+5));
 });
+test('adding and reordering empty slots preserves the existing set of managed IDs',()=>{
+ const selected=Array.from({length:28},(_,i)=>({collection:'Gift '+i,model:'Model',backdrop:'Black',ceiling:10}));
+ const original=Array.from({length:28},(_,i)=>({_id:String(i),collectionName:'Old '+i,modelNames:['Model'],backdropNames:['Black'],portalsAutobuy:i<20}));
+ const previous=assignResearchSlots(selected,original);
+ const extra=Array.from({length:4},(_,i)=>({_id:'extra'+i,collectionName:'Gift '+i,modelNames:['Model'],backdropNames:['Black'],portalsAutobuy:false}));
+ const rows=assignResearchSlots(selected,[...extra,...original].reverse(),previous);
+ assert.deepEqual(new Set(rows.map(row=>row.subscriptionId)),new Set(original.map(row=>row._id)));
+});
 test('colored slot 7 is assigned a Black replacement before other unused slots',()=>{
  const selected=Array.from({length:28},(_,i)=>({collection:'Gift '+i,model:'Model',backdrop:'Black',ceiling:10}));
  const slots=Array.from({length:28},(_,i)=>({_id:String(i),collectionName:'Old '+i,modelNames:['Old'],backdropNames:['Black'],portalsAutobuy:false}));
