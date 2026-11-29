@@ -133,7 +133,7 @@ export async function applyBlackPlan(key, {beforeWrite, onProgress=()=>{}, fetch
     if(plan.pricing==='competitive'){
       if(plan.models.length!==1)throw new Error('INVALID_COMPETITIVE_PLAN');
       const model=plan.models[0];
-      const history=await variantReader(plan.collection,model,'Black',key,{fetcher,pause});
+      const history=await variantReader(plan.collection,model,'Black',key,{fetcher,pause,excludeRetiredMarkets:true});
       if(!history?.ok||!history.complete)throw new Error('EXACT_SALES_UNAVAILABLE');
       if(history.week.count<plan.minWeek||history.day.count<2||!Number.isFinite(history.day.q1)||!Number.isFinite(history.week.q1)){
         if(slot.portalsAutobuy===true)await disable(slot,'недостаточно точных продаж модели Black');
@@ -141,7 +141,7 @@ export async function applyBlackPlan(key, {beforeWrite, onProgress=()=>{}, fetch
         continue;
       }
       const market=await marketReader(plan.collection,key,fetcher,pause,'Black',model);
-      if(!market?.ok||market.model!==model||market.backdrop!=='Black'||!Array.isArray(market.rows)||market.rows.length!==5)throw new Error('EXACT_MARKET_UNAVAILABLE');
+      if(!market?.ok||market.model!==model||market.backdrop!=='Black'||!Array.isArray(market.rows)||market.rows.length!==LISTING_MARKETS.length)throw new Error('EXACT_MARKET_UNAVAILABLE');
       const floors=market.rows.map(row=>Number(row.floor)).filter(price=>Number.isFinite(price)&&price>0);
       if(!floors.length)throw new Error('EXACT_MARKET_EMPTY');
       const floor=Math.min(...floors);
@@ -149,7 +149,7 @@ export async function applyBlackPlan(key, {beforeWrite, onProgress=()=>{}, fetch
       if(price<=0)throw new Error('INVALID_PRICE');
       if(available<price*1.03){result.skipped++;result.details.push(`${plan.collection} / ${model}: недостаточный баланс`);continue;}
       const body=subscriptionBody(slot,{models:[model]},price);
-      if(activation)Object.assign(body,{subscriptionName:`${plan.collection} / ${model} / Black`,collectionName:plan.collection,portalsAutobuy:true,portalsAutobuyQuantity:1,symbolNames:[],autobuyTg:true,autobuyPortals:true,autobuyTonnel:true,autobuyMrkt:true});
+      if(activation)Object.assign(body,{subscriptionName:`${plan.collection} / ${model} / Black`,collectionName:plan.collection,portalsAutobuy:true,portalsAutobuyQuantity:1,symbolNames:[],autobuyTg:true,autobuyPortals:true,autobuyTonnel:false,autobuyMrkt:true});
       if(!activation&&Math.abs(Number(slot.portalsAutobuyMaxPrice)-price)<.001&&sameArrays(slot.modelNames,[model])){
         result.skipped++;result.details.push(`${plan.collection} / ${model}: без изменений, ${price.toFixed(2)} TON`);continue;
       }
@@ -192,7 +192,7 @@ export async function applyBlackPlan(key, {beforeWrite, onProgress=()=>{}, fetch
     const sameModels=JSON.stringify(slot.modelNames||[])===JSON.stringify(models);
     if(!activation&&samePrice&&sameModels){result.skipped++;result.details.push(`${plan.collection}: без изменений, ${price.toFixed(2)} TON, floor ${floor.toFixed(2)}`);continue;}
     const body=subscriptionBody(slot,{models},price);
-    if(activation){Object.assign(body,{subscriptionName:`${plan.collection} Black`,collectionName:plan.collection,portalsAutobuy:true,portalsAutobuyQuantity:1,symbolNames:[],autobuyTg:true,autobuyPortals:true,autobuyTonnel:true,autobuyMrkt:true});}
+    if(activation){Object.assign(body,{subscriptionName:`${plan.collection} Black`,collectionName:plan.collection,portalsAutobuy:true,portalsAutobuyQuantity:1,symbolNames:[],autobuyTg:true,autobuyPortals:true,autobuyTonnel:false,autobuyMrkt:true});}
     await verifyBudgetBeforeWrite(slot,body);
     await beforeWrite();
     await writeSubscription(slot._id,body,key,fetcher);

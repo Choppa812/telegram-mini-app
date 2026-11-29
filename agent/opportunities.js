@@ -1,8 +1,9 @@
 import { competitivePrice } from './competitive.js';
+import { LISTING_MARKETS } from './cross.js';
 
 export const BUY_FEE = 0.03;
 const SELL_RESERVE = 0.02;
-export const BUY_MARKETS = {telegram:'autobuyTg',portals:'autobuyPortals',tonnel:'autobuyTonnel',mrkt:'autobuyMrkt'};
+export const BUY_MARKETS = {telegram:'autobuyTg',portals:'autobuyPortals',mrkt:'autobuyMrkt'};
 export const marketName = name => name === 'tg' ? 'telegram' : name;
 const roundDown = value => Math.floor((value + 1e-9) * 100) / 100;
 const quantile = (values, q) => [...values].sort((a,b)=>a-b)[Math.floor((values.length-1)*q)];
@@ -48,7 +49,7 @@ export function compareBids(sales, {now, markets, balance, current, cap, history
   const upperQuartile = quantile(comparable.map(row => row.price), .75);
   const lowerQuartile = quantile(comparable.map(row => row.price), .25);
   const spread = medians.length >= 2 ? Math.max(...medians) / Math.min(...medians) - 1 : Infinity;
-  if (market?.ok && market.rows.length === 5 && pricesWithDepth.length >= 2 && spread <= .08 &&
+  if (market?.ok && market.rows.length === LISTING_MARKETS.length && pricesWithDepth.length >= 2 && spread <= .08 &&
       Math.max(...pricesWithDepth.map(row => row.floor)) / floor <= 1.08 &&
       upperQuartile <= lowerQuartile * 1.12 && history.day.count >= 2 && comparable.length >= 8 &&
       all.length - comparable.length <= 1 && history.day.q1 >= history.week.q1 * .92) {

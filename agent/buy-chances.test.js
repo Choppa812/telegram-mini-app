@@ -11,7 +11,7 @@ test('a tighter trial needs multiple extra sales, corroborated prices and depth 
   normalizedPrice,soldAt:new Date(now-index*3600000).toISOString()}));
  sales.push({...sales[0],_id:'extreme',normalizedPrice:.5}, {...sales[0]});
  const history={day:{count:10,q1:20},week:{count:10,q1:20}};
- const market={ok:true,rows:['tg','mrkt','portals','tonnel','onchain'].map(market=>({market,floor:21,distinctNearFloor:2}))};
+ const market={ok:true,rows:['tg','mrkt','portals','onchain'].map(market=>({market,floor:21,distinctNearFloor:2}))};
  const input={now,markets:['mrkt','portals'],cap:17.57,current:17,balance:50,history,market};
  const result=compareBids(sales,input);
  assert.equal(result.standard.week,0);

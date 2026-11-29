@@ -38,6 +38,19 @@ test('new inventory size restarts an older scan toward all slots, including empt
  assert.equal(f.run.slotTarget,32);
  assert.match(researchText(f.run),/32 слотов/);
 });
+test('market policy changes keep collection discovery progress and discard old valuation checkpoints',async()=>{
+ const f=fixture();
+ await startResearch(f.deps);
+ const prior=f.run.id;
+ Object.assign(f.run,{valuationVersion:1,discoveryIndex:42,discoveryTotal:133,
+  coverage:[{collection:'Gift',complete:true}],candidates:[{collection:'Gift',model:'Model',backdrop:'Black'}]});
+ await startResearch(f.deps);
+ assert.notEqual(f.run.id,prior);
+ assert.equal(f.run.coverage.length,1);
+ assert.equal(f.run.candidates[0].model,'Model');
+ assert.equal(f.queued.at(-1).discoveryIndex,42);
+ assert.equal(f.run.index,0);
+});
 test('completed daily scan is not restarted, but the following day gets a new run',async()=>{
  const f=fixture({id:'done',scheduledDay:'2026-11-15',status:'completed',notifiedAt:1});
  assert.equal((await startResearch(f.deps)).duplicate,true);assert.equal(f.queued.length,0);
@@ -84,7 +97,7 @@ test('scheduled worker checks discovered candidates and reports only on completi
  const scan=async()=>({catalogTotal:1,startedAt:new Date().toISOString(),collections:[{collection:'New Gift',complete:true,combinations:[{model:'Liquid',backdrop:'Black',day:{count:3,q1:20},week:{count:10}}]}]});
  await processResearchStep({run:'r',discoveryIndex:0},{...f.deps,scan});
  assert.equal(f.sent.length,0);assert.equal(f.run.status,'running');
- await processResearchStep({run:'r',index:0},{...f.deps,variantReader:async()=>({ok:true,complete:true,day:{count:3,q1:20},week:{count:10,q1:20,median:21}}),marketReader:async()=>({ok:true,rows:Array.from({length:5},()=>({floor:22}))})});
+ await processResearchStep({run:'r',index:0},{...f.deps,variantReader:async()=>({ok:true,complete:true,day:{count:3,q1:20},week:{count:10,q1:20,median:21}}),marketReader:async()=>({ok:true,rows:Array.from({length:4},()=>({floor:22}))})});
  assert.equal(f.run.status,'insufficient');assert.equal(f.run.selected.length,1);assert.equal(f.sent.length,1);
  assert.match(f.sent[0],/Новых сочетаний в подборке: 1/);assert.match(f.sent[0],/только после вашего согласования/);
  await processResearchStep({run:'r',index:0},f.deps);assert.equal(f.sent.length,1);

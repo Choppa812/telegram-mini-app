@@ -27,7 +27,7 @@ test('changed exact model requires the expected previous inactive model',async()
     if(path.includes('/update-subscription/')){Object.assign(slots[16],JSON.parse(options.body));writes++;return {ok:true,json:async()=>({})};}
     throw Error(path);
   };
-  const options={portfolio:[plan],fetcher,pause:async()=>{},beforeWrite:async()=>{},variantReader:async()=>({ok:true,complete:true,day:{count:7,q1:23.74},week:{count:11,q1:23.70}}),marketReader:async()=>({ok:true,model:'Carousel',backdrop:'Black',rows:['tg','portals','tonnel','mrkt','getgems'].map(market=>({market,floor:24.38}))})};
+  const options={portfolio:[plan],fetcher,pause:async()=>{},beforeWrite:async()=>{},variantReader:async()=>({ok:true,complete:true,day:{count:7,q1:23.74},week:{count:11,q1:23.70}}),marketReader:async()=>({ok:true,model:'Carousel',backdrop:'Black',rows:['tg','portals','mrkt','onchain'].map(market=>({market,floor:24.38}))})};
   const result=await applyPortfolioSlot(17,'test',options);
   assert.equal(result.price,20.20);assert.equal(writes,1);assert.deepEqual(slots[16].modelNames,['Carousel']);
   const repeated=await applyPortfolioSlot(17,'test',options);

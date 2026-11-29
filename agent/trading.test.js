@@ -52,7 +52,7 @@ function fixture({balance = 100, slots = initialSlots} = {}) {
     })),
   });
   const variantReader=async()=>({ok:true,complete:true,day:{count:8,q1:22.81},week:{count:43,q1:22.24}});
-  const marketReader=async()=>({ok:true,model:'Bamboo Ice',backdrop:'Black',rows:['tg','portals','tonnel','mrkt','getgems'].map(market=>({market,floor:23.97}))});
+  const marketReader=async()=>({ok:true,model:'Bamboo Ice',backdrop:'Black',rows:['tg','portals','mrkt','onchain'].map(market=>({market,floor:23.97}))});
   return { state, writes, fetcher, modelReader, variantReader, marketReader };
 }
 

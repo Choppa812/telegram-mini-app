@@ -29,7 +29,7 @@ test('full catalog research visits every collection before exact verification',a
 test('full research continues past 28 qualifying models and compares the last candidate',async()=>{
  const row=i=>({collection:'Gift',model:'M'+i,backdrop:'Black',history:{day:{count:2,q1:20},week:{count:8,q1:20}},ceiling:10});
  const run={id:'all',fullCatalog:true,status:'running',index:0,balance:100,candidates:[{collection:'New',model:'Liquid',backdrop:'Black'},{collection:'Last',model:'Last',backdrop:'Black'}],selected:Array.from({length:28},(_,i)=>row(i)),qualified:Array.from({length:28},(_,i)=>row(i)),rejected:[]};
- const deps={key:'test',send:async()=>{},enqueue:async()=>{},store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getResearchRun:async()=>run,saveResearchRun:async()=>{}},variantReader:async()=>({ok:true,complete:true,day:{count:10,q1:20},week:{count:70,q1:20}}),marketReader:async()=>({ok:true,rows:Array.from({length:5},()=>({floor:22}))})};
+ const deps={key:'test',send:async()=>{},enqueue:async()=>{},store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getResearchRun:async()=>run,saveResearchRun:async()=>{}},variantReader:async()=>({ok:true,complete:true,day:{count:10,q1:20},week:{count:70,q1:20}}),marketReader:async()=>({ok:true,rows:Array.from({length:4},()=>({floor:22}))})};
  await processResearchStep({run:'all',index:0},deps);
  assert.equal(run.status,'running');assert.equal(run.selected[0].collection,'New');
  await processResearchStep({run:'all',index:1},deps);
@@ -53,7 +53,7 @@ test('research checkpoints and resumes without repeating a completed candidate',
  let reads=0,queued=0;
  const deps={key:'test',send:async()=>{},enqueue:async()=>{queued++;},store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getResearchRun:async()=>run,saveResearchRun:async()=>{}},
  variantReader:async()=>{reads++;return {ok:true,complete:true,day:{count:4,q1:20},week:{count:12,q1:20}};},
- marketReader:async()=>({ok:true,rows:Array.from({length:5},()=>({floor:22}))})};
+ marketReader:async()=>({ok:true,rows:Array.from({length:4},()=>({floor:22}))})};
  await processResearchStep({run:'r',index:0},deps);
  await processResearchStep({run:'r',index:0},deps);
  assert.equal(reads,1);assert.equal(queued,2);assert.equal(run.selected.length,1);
@@ -104,7 +104,7 @@ test('Black discovery finds missing models and queues exact verification without
 
 test('research of an already active exact model never raises its existing approved price',async()=>{
  const run={id:'r',status:'running',index:0,balance:100,candidates:[{collection:'Gift',model:'Model',backdrop:'Black',approvedCeiling:10}],selected:[],rejected:[]};
- await processResearchStep({run:'r',index:0},{key:'test',send:async()=>{},enqueue:async()=>{},store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getResearchRun:async()=>run,saveResearchRun:async()=>{}},variantReader:async()=>({ok:true,complete:true,day:{count:4,q1:30},week:{count:12,q1:30}}),marketReader:async()=>({ok:true,rows:Array.from({length:5},()=>({floor:35}))})});
+ await processResearchStep({run:'r',index:0},{key:'test',send:async()=>{},enqueue:async()=>{},store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getResearchRun:async()=>run,saveResearchRun:async()=>{}},variantReader:async()=>({ok:true,complete:true,day:{count:4,q1:30},week:{count:12,q1:30}}),marketReader:async()=>({ok:true,rows:Array.from({length:4},()=>({floor:35}))})});
  assert.equal(run.selected[0].ceiling,10);
 });
 

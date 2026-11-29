@@ -1,5 +1,6 @@
 const BASE = 'https://gift-satellite.dev/api';
 import { fetchReadWithRetry } from './read-retry.js';
+import { isRetiredMarket } from './cross.js';
 const validName = value => typeof value === 'string' && /^[^\p{C}\\/]{1,80}$/u.test(value);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -66,7 +67,8 @@ export async function readVariant(collection, model, backdrop, key, options = {}
   const result = await history(collection, key, { model, backdrop, days: 7, maxPages: 12, ...options });
   if (!result.ok) return result;
   const dailyCutoff = (options.now ?? Date.now()) - 86400000;
-  return { ok: true, collection, model, backdrop, complete: result.complete, day: stats(result.sales.filter(row => Date.parse(row.soldAt) >= dailyCutoff)), week: stats(result.sales), ...(options.includeSales ? {sales:result.sales} : {}) };
+  const sales = options.excludeRetiredMarkets ? result.sales.filter(row=>!isRetiredMarket(row.market)) : result.sales;
+  return { ok: true, collection, model, backdrop, complete: result.complete, day: stats(sales.filter(row => Date.parse(row.soldAt) >= dailyCutoff)), week: stats(sales), ...(options.includeSales ? {sales} : {}) };
 }
 
 export function variantText(result) {

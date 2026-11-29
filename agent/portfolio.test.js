@@ -42,7 +42,7 @@ function fixture(balance=100){
   const variantReader=async(collection,model,backdrop)=>({ok:true,complete:true,collection,model,backdrop,
     day:{count:3,q1:45},week:{count:12,q1:45}});
   const marketReader=async(collection,key,fetcher,pause,backdrop,model)=>({ok:true,collection,backdrop,model,
-    rows:['tg','portals','tonnel','mrkt','getgems'].map(market=>({market,floor:50}))});
+    rows:['tg','portals','mrkt','onchain'].map(market=>({market,floor:50}))});
   return {state,writes,fetcher,variantReader,marketReader,pause:async()=>{},portfolio:TEST_PLAN};
 }
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readSatellite } from './satellite.js';
 import { readVariant } from './variants.js';
 import { splitTelegramText } from './portfolio-research.js';
-import { readCrossMarket } from './cross.js';
+import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { competitivePrice } from './competitive.js';
 import { BUY_FEE, BUY_MARKETS, marketName, compareBids } from './opportunities.js';
 import { captureMarketObservation, observationText } from './market-observations.js';
@@ -120,7 +120,7 @@ export async function processBuyChances(message,{store,key,send,enqueue,readSale
    const row={slot};
    if(!slot.skip){
     let result;
-    try {result=await readSales(slot.collection,slot.model,slot.backdrop,key,{now:run.startedAt,maxPages:12,includeSales:true});}
+    try {result=await readSales(slot.collection,slot.model,slot.backdrop,key,{now:run.startedAt,maxPages:12,includeSales:true,excludeRetiredMarkets:true});}
     catch { result=null; }
     if(result?.ok){
      row.complete=result.complete;
@@ -133,7 +133,7 @@ export async function processBuyChances(message,{store,key,send,enqueue,readSale
       const floors=market.rows.filter(m=>Number.isFinite(m.floor)&&m.floor>0).map(m=>m.floor);
       const stableHistory=result?.ok&&result.complete&&result.day?.count>=2&&result.week?.count>=8&&
         result.day.q1>=result.week.q1*.5&&result.week.q1>=result.week.median*.5;
-      if(observed?.enabled&&observed.marketsChecked===observed.markets.length&&market.ok&&market.rows.length===5&&floors.length&&stableHistory){
+      if(observed?.enabled&&observed.marketsChecked===observed.markets.length&&market.ok&&market.rows.length===LISTING_MARKETS.length&&floors.length&&stableHistory){
        const cap=competitivePrice({ceiling:observed.balance/(1+BUY_FEE),day:result.day.q1,week:result.week.q1,floor:Math.min(...floors)});
        if(observed.markets.length===slot.markets.length&&observed.markets.every(market=>slot.markets.includes(market))&&observed.limit===slot.limit){
         row.comparison=compareBids(result.sales,{now:run.startedAt,markets:observed.markets,balance:observed.balance,current:slot.limit,cap,history:result,market});

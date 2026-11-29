@@ -27,3 +27,12 @@ test('variant leads exclude Black and mark truncated market history as incomplet
   assert.equal(result.leads.length, 1);
   assert.equal(result.leads[0].count, 12);
 });
+
+test('retired venues remain visible in historical views but are excluded from live valuation', async () => {
+  const now=Date.now();
+  const row={soldAt:new Date(now).toISOString(),modelName:'Model',backdropName:'Black'};
+  const content=[{...row,market:'Tonnel',normalizedPrice:10},{...row,market:'mrkt',normalizedPrice:20}];
+  const options={now,fetcher:async()=>({ok:true,json:async()=>({content})})};
+  assert.equal((await readVariant('Gift','Model','Black','test',options)).week.q1,10);
+  assert.equal((await readVariant('Gift','Model','Black','test',{...options,excludeRetiredMarkets:true})).week.q1,20);
+});

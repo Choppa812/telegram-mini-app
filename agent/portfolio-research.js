@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readVariant } from './variants.js';
-import { readCrossMarket } from './cross.js';
+import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { readSatellite } from './satellite.js';
 import { competitivePrice } from './competitive.js';
 import { BUY_MARKETS, compareBids } from './opportunities.js';
@@ -11,6 +11,7 @@ import {confirmationText,confirmationKeyboard,researchPageCount,sameResearchSlot
 const identity=r=>JSON.stringify([r.collection,r.model,r.backdrop]);
 const runningResearch = run => ['running','discovering'].includes(run?.status);
 const STALLED_AFTER_MS = 6 * 60 * 60 * 1000;
+const VALUATION_VERSION = 2;
 export function consistentPrices(history){
  const day=history?.day?.q1,week=history?.week?.q1,median=history?.week?.median;
  return Number.isFinite(day)&&Number.isFinite(week)&&day>0&&week>0&&day>=week*.5&&
@@ -91,7 +92,8 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    if(!scheduledDay && (await store.getActiveResearchPlan?.())?.status==='applying')return 'Сначала дождитесь завершения применения текущего плана.';
    const [profile,subs]=await Promise.all([accountReader('/user/me',{},key,'token'),accountReader('/user/subscriptions',{},key,'token')]);
    if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||!subs.data.length)throw Error('ACCOUNT_READ_FAILED');
-   if(previous?.fullCatalog&&runningResearch(previous)&&slotTarget(previous)===subs.data.length&&sameResearchSlots(previous,subs.data)){
+   const sameInventory=previous?.fullCatalog&&runningResearch(previous)&&slotTarget(previous)===subs.data.length&&sameResearchSlots(previous,subs.data);
+   if(sameInventory&&previous.valuationVersion===VALUATION_VERSION){
     await store.releaseCatalogLease(lease);
     await enqueue('catalog-scan',{kind:'research',run:previous.id,index:previous.index,...(previous.status==='discovering'?{discoveryIndex:previous.discoveryIndex}:{})},{idempotencyKey:previous.id+':all-resume:'+previous.index+':'+previous.discoveryIndex+':'+Math.floor(Date.now()/60000),retentionSeconds:604800});
     return researchText(previous);
@@ -99,9 +101,24 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    const balance=Number(profile.data.tonBalance);if(!Number.isFinite(balance)||balance<=0)throw Error('INVALID_BALANCE');
    const approved=await store.getActiveResearchPlan?.();
    const ceilings=approved?.status==='completed'?approved.rows:[];
-   const run={id:randomUUID(),scope:'Black',fullCatalog:true,status:'discovering',startedAt:Date.now(),index:0,balance,slotTarget:subs.data.length,slots:subs.data,candidates:researchCandidates([],balance,'',subs.data,ceilings),selected:[],qualified:[],rejected:[],coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,...(scheduledDay?{scheduledDay}: {})};
+   const candidates=researchCandidates([],balance,'',subs.data,ceilings);
+   const resumeDiscovery=sameInventory&&!previous.retryIndices;
+   if(resumeDiscovery){
+    const seen=new Set(candidates.map(identity));
+    for(const candidate of previous.candidates){
+     if(seen.has(identity(candidate)))continue;
+     const {current,approvedCeiling,...discovered}=candidate;
+     candidates.push(discovered);seen.add(identity(discovered));
+    }
+   }
+   const run={id:randomUUID(),scope:'Black',fullCatalog:true,valuationVersion:VALUATION_VERSION,
+    status:resumeDiscovery?previous.status:'discovering',startedAt:resumeDiscovery?previous.startedAt:Date.now(),progressAt:Date.now(),
+    index:0,balance,slotTarget:subs.data.length,slots:subs.data,candidates,selected:[],qualified:[],rejected:[],
+    coverage:resumeDiscovery?previous.coverage:[],collectionCaps:{'Chill Flame':3},
+    discoveryIndex:resumeDiscovery?previous.discoveryIndex:0,discoveryTotal:resumeDiscovery?previous.discoveryTotal:undefined,
+    scheduledDay:scheduledDay||(resumeDiscovery?previous.scheduledDay:undefined)};
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
-   await enqueue('catalog-scan',{kind:'research',run:run.id,index:0,discoveryIndex:0},{idempotencyKey:run.id+':all:0',retentionSeconds:604800});
+   await enqueue('catalog-scan',{kind:'research',run:run.id,index:0,...(run.status==='discovering'?{discoveryIndex:run.discoveryIndex}:{})},{idempotencyKey:run.id+':all:0',retentionSeconds:604800});
    return researchText(run);
   }
   if(fill){
@@ -174,7 +191,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   const run={id:randomUUID(),scope:'Black',status:'running',startedAt:Date.now(),index:0,balance,slotTarget:subs.data.length,slots:subs.data,
    candidates:researchCandidates(rows,balance,catalog.id,subs.data),selected:[],rejected:[],collectionCaps:{'Chill Flame':3}};
   // Reuse discoveries as candidates, never as sales evidence. Each is checked
-  // again against current complete exact history and all five marketplaces.
+  // again against current complete exact history and active marketplaces.
   const seen=new Set(run.candidates.map(identity));
   for(const r of previous?.scope==='Black'?previous.candidates||[]:[]){
    if(r.backdrop==='Black'&&!seen.has(identity(r))){run.candidates.push(r);seen.add(identity(r));}
@@ -239,7 +256,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    }else{
    const now=Date.now();
    let history;
-   try{history=await variantReader(collection,model,backdrop,key,{maxPages:100,now,includeSales:true});}
+   try{history=await variantReader(collection,model,backdrop,key,{maxPages:100,now,includeSales:true,excludeRetiredMarkets:true});}
    catch(error){if(error.message==='INVALID_VARIANT_REQUEST')history={ok:false,complete:false};else throw error;}
    const {sales,...stats}=history;
    history=stats;
@@ -255,7 +272,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
     }
     const floors=(market.rows||[]).map(r=>r.floor).filter(f=>Number.isFinite(f)&&f>0);
     reason='EXACT_MARKET_UNAVAILABLE';
-    if(market.ok&&market.rows.length===5&&floors.length){
+    if(market.ok&&market.rows.length===LISTING_MARKETS.length&&floors.length){
      const floor=Math.min(...floors),price=competitivePrice({ceiling:Math.min(run.balance/1.03,candidate.approvedCeiling??Infinity),day:history.day.q1,week:history.week.q1,floor});
      reason='NO_POSITIVE_MARGIN';
      if(price>0&&price*1.03<=run.balance){
@@ -337,7 +354,7 @@ export function researchText(run){
    ...trials.map(row=>{const {trial,standard,current}=row.opportunities; return `${row.collection} / ${row.model} / Black: ${trial.price.toFixed(2)} TON, +${trial.week-Math.max(standard.week,current.week)} исторических сделок за неделю, запас ${trial.net.toFixed(2)} TON.`;}),
    'Эти ставки требуют отдельного согласования.']:[]),
   ...(run.scheduledDay?[`Ежедневный поиск за ${run.scheduledDay}. Новых сочетаний в подборке: ${run.selected.filter(r=>!run.slots.some(s=>s.collectionName===r.collection&&JSON.stringify(s.modelNames)==JSON.stringify([r.model])&&JSON.stringify(s.backdropNames)==JSON.stringify([r.backdrop]))).length}.`,
-   'Источники: агрегатор Gift Satellite по пяти площадкам. Новый состав — только после вашего согласования; кнопки «Основания» показывают расчёты.']:[]),
+   'Источники: агрегатор Gift Satellite, Telegram, Portals, MRKT и Onchain. Новый состав — только после вашего согласования; кнопки «Основания» показывают расчёты.']:[]),
   'Требуется полная точная история: минимум 2 продажи за сутки и 8 за неделю. Ценовые расхождения более чем вдвое исключаются. Покупка: 3%; продажа: резерв 2%; запас 1,5 TON до переводов. Это анализ; слоты не изменялись.'];
  if(run.status==='completed')lines.push(confirmationText(run));
  return lines.join('\n');

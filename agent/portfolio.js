@@ -1,6 +1,6 @@
 import { readSatellite } from './satellite.js';
 import { readVariant } from './variants.js';
-import { readCrossMarket } from './cross.js';
+import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
 
@@ -79,7 +79,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(slot.portalsAutobuy===true&&slot.collectionName!==plan.collection&&!approvedReplacement)throw new Error('SLOT_ALREADY_ACTIVE');
   if(slot.portalsAutobuy===true&&!same(slot.modelNames,[plan.model])&&!approvedReplacement)throw new Error('ACTIVE_MODELS_CHANGED');
   if(slot.portalsAutobuyQuantity>1)throw new Error('SLOT_QUANTITY_CHANGED');
-  const history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:100});
+  const history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:100,excludeRetiredMarkets:true});
   if(!history?.ok||!history.complete)throw new Error('EXACT_SALES_UNAVAILABLE');
   if(history.week.count<plan.minWeek||history.day.count<(plan.minDay||2)||!Number.isFinite(history.week.q1)||
      (plan.pricing==='competitive'&&!Number.isFinite(history.day.q1))){
@@ -98,7 +98,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
     return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,disabled:true,reason:'INSUFFICIENT_EXACT_SALES'};
   }
   const market=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model);
-  if(!market?.ok||market.model!==plan.model||market.backdrop!==backdrop||!Array.isArray(market.rows)||market.rows.length!==5)
+  if(!market?.ok||market.model!==plan.model||market.backdrop!==backdrop||!Array.isArray(market.rows)||market.rows.length!==LISTING_MARKETS.length)
     throw new Error('EXACT_MARKET_UNAVAILABLE');
   const floors=market.rows.map(row=>Number(row.floor)).filter(value=>Number.isFinite(value)&&value>0);
   if(!floors.length)throw new Error('EXACT_MARKET_EMPTY');
@@ -123,7 +123,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const body=subscriptionBody(current,{models:[plan.model]},price);
   Object.assign(body,{subscriptionName:`${plan.collection} / ${plan.model} / ${backdrop}`,collectionName:plan.collection,
     modelNames:[plan.model],backdropNames:[backdrop],symbolNames:[],portalsAutobuy:true,portalsAutobuyQuantity:1,
-    autobuyTg:true,autobuyPortals:true,autobuyTonnel:true,autobuyMrkt:true});
+    autobuyTg:true,autobuyPortals:true,autobuyTonnel:false,autobuyMrkt:true});
   if(current.portalsAutobuy===true&&current.collectionName===plan.collection&&
      Math.abs(Number(current.portalsAutobuyMaxPrice)-price)<.001&&same(current.modelNames,[plan.model])&&same(current.backdropNames,[backdrop]))
     return {slot:slotNumber,changed:false,reason:'ALREADY_SET',price};

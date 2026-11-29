@@ -1,5 +1,6 @@
 const BASE = 'https://gift-satellite.dev/api';
-export const LISTING_MARKETS = Object.freeze(['tg', 'portals', 'tonnel', 'mrkt', 'onchain']);
+export const LISTING_MARKETS = Object.freeze(['tg', 'portals', 'mrkt', 'onchain']);
+export const isRetiredMarket = market => typeof market==='string' && market.toLowerCase()==='tonnel';
 import { fetchReadWithRetry } from './read-retry.js';
 
 export async function readCrossMarket(collection, key, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), backdrop = 'Black', model = '', {captureListings=false} = {}) {
@@ -37,8 +38,8 @@ export async function readCrossMarket(collection, key, fetcher = fetch, pause = 
 }
 
 export function crossMarketText(result, models = []) {
-  if (!result?.ok && result?.rows?.length===5) return ["Проверка цен неполная — автопокупка не менялась.",...result.rows.map(row=>row.error ? `${row.market}: ${row.error}` : `${row.market}: ${row.floor ?? "нет предложений"} TON, листингов ${row.count}`)].join("\n");
-  if (!result?.ok) return `Цены по площадкам: ${result?.market ?? '?'} ${result?.reason || `HTTP ${result?.status ?? '?'}`}. Проверено площадок: ${result?.rows?.length || 0}/5. Слоты не менялись.`;
+  if (!result?.ok && result?.rows?.length===LISTING_MARKETS.length) return ["Проверка цен неполная — автопокупка не менялась.",...result.rows.map(row=>row.error ? `${row.market}: ${row.error}` : `${row.market}: ${row.floor ?? "нет предложений"} TON, листингов ${row.count}`)].join("\n");
+  if (!result?.ok) return `Цены по площадкам: ${result?.market ?? '?'} ${result?.reason || `HTTP ${result?.status ?? '?'}`}. Проверено площадок: ${result?.rows?.length || 0}/${LISTING_MARKETS.length}. Слоты не менялись.`;
   const price = value => Number.isFinite(value) ? value.toFixed(2) : '—';
   const lines = result.rows.map(row => `${row.market}: ${price(row.floor)} / ${price(row.fifth)} TON (1-е / 5-е), листингов ${row.count}${row.count === 50 ? '+' : ''}`);
   for (const model of models.slice(0, 8)) {
