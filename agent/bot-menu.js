@@ -2,27 +2,30 @@ const buttons = {
  status:'Статус и баланс',
  start:'Запустить анализ',
  plan:'Посмотреть план',
+ chances:'Шансы покупки',
  confirm:'Подтвердить этот план',
  pause:'Пауза',
  resume:'Продолжить',
 };
 
-export function menuKeyboard(token) {
- const keyboard = [[buttons.status,buttons.start],[buttons.plan],[buttons.pause,buttons.resume]];
+export function menuKeyboard(token, pageCount=4) {
+ const keyboard = [[buttons.status,buttons.start],[buttons.plan,buttons.chances],[buttons.pause,buttons.resume]];
  if(token) {
-  keyboard.splice(2,0,['Основания 1','Основания 2','Основания 3','Основания 4'],
-   [`${buttons.confirm} · ${token}`]);
+  const pages=Array.from({length:Math.min(pageCount,12)},(_,index)=>`Основания ${index+1}`);
+  const rows=[];
+  for(let index=0;index<pages.length;index+=4)rows.push(pages.slice(index,index+4));
+  keyboard.splice(2,0,...rows,[`${buttons.confirm} · ${token}`]);
  }
  return {keyboard:keyboard.map(row=>row.map(text=>({text}))),resize_keyboard:true,is_persistent:true};
 }
 
 export function menuCommand(text) {
  const commands = {
-  [buttons.status]:'/dashboard', [buttons.start]:'/researchall', [buttons.plan]:'/plan',
+  [buttons.status]:'/dashboard', [buttons.start]:'/researchall', [buttons.plan]:'/plan', [buttons.chances]:'/buychances',
   [buttons.pause]:'/pause', [buttons.resume]:'/resume',
  };
  if(Object.hasOwn(commands,text)) return commands[text];
- const page = /^Основания ([1-4])$/.exec(text);
+ const page = /^Основания ([1-9]\d*)$/.exec(text);
  if(page) return `/researchdetails ${Number(page[1])-1}`;
  const confirmation = /^Подтвердить этот план · ([a-f0-9]{16})$/.exec(text);
  return confirmation ? `/confirmplan ${confirmation[1]}` : text;

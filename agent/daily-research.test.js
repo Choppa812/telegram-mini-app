@@ -9,7 +9,7 @@ function fixture(previous=null){
   getDayReport:async()=>({status:'completed'}),acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},
   getResearchRun:async()=>run,saveResearchRun:async value=>{run=value;}};
  const deps={store,key:'test',send:async text=>sent.push(text),enqueue:async(t,m)=>queued.push(m),
-  all:true,scheduledDay:'2026-11-15',accountReader:async path=>({ok:true,data:path==='/user/me'?{tonBalance:50}:Array.from({length:28},()=>({portalsAutobuy:false}))})};
+  all:true,scheduledDay:'2026-11-15',accountReader:async path=>({ok:true,data:path==='/user/me'?{tonBalance:50}:Array.from({length:28},(_,i)=>({_id:String(i),portalsAutobuy:false}))})};
  return {deps,queued,sent,get run(){return run;}};
 }
 test('daily discovery waits for the completed Moscow-day trading check and respects pause',async()=>{
@@ -27,6 +27,16 @@ test('scheduled discovery creates a fresh full-catalog run and timer resumes the
  assert.equal(f.run.collectionCaps['Chill Flame'],3);
  f.run.discoveryIndex=12;
  await startResearch(f.deps);assert.equal(f.run.id,id);assert.equal(f.queued.at(-1).discoveryIndex,12);
+});
+test('new inventory size restarts an older scan toward all slots, including empty ones',async()=>{
+ const f=fixture();
+ await startResearch(f.deps);
+ const previous=f.run.id;
+ const accountReader=async path=>({ok:true,data:path==='/user/me'?{tonBalance:50}:Array.from({length:32},(_,i)=>({_id:String(i),portalsAutobuy:false}))});
+ await startResearch({...f.deps,accountReader});
+ assert.notEqual(f.run.id,previous);
+ assert.equal(f.run.slotTarget,32);
+ assert.match(researchText(f.run),/32 слотов/);
 });
 test('completed daily scan is not restarted, but the following day gets a new run',async()=>{
  const f=fixture({id:'done',scheduledDay:'2026-11-15',status:'completed',notifiedAt:1});

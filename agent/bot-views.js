@@ -1,7 +1,7 @@
 import { readSatellite } from './satellite.js';
 import { readPositions } from './planning.js';
 import { assignResearchSlots } from './research-apply.js';
-import { confirmationKeyboard, confirmationText } from './research-confirmation.js';
+import { confirmationKeyboard, confirmationText, sameResearchSlots, slotTarget } from './research-confirmation.js';
 import { researchText, researchDetails } from './portfolio-research.js';
 
 const money = value => value != null && Number.isFinite(Number(value))
@@ -16,7 +16,7 @@ export async function dashboard({store,key}) {
   store.getResearchRun(),store.getActiveResearchPlan(),
  ]);
  const successful = report?.status==='completed' ? report : lastSuccess;
- const research = run?.finishedAt ? `Завершён ${dateText(run.finishedAt)}, подобрано ${run.selected.length}/28.`
+ const research = run?.finishedAt ? `Завершён ${dateText(run.finishedAt)}, подобрано ${run.selected.length}/${slotTarget(run)}.`
   : run ? `В работе, проверено ${run.index}/${run.candidates.length} сочетаний.` : 'Данных о запуске нет.';
  return [
   paused ? 'Автонастройка на паузе.' : 'Автонастройка разрешена.',
@@ -31,25 +31,24 @@ export async function dashboard({store,key}) {
 
 export async function planView({store,key,page,reader=readSatellite,now=Date.now()}) {
  const run = await store.getResearchRun();
- const canConfirm = run?.scope==='Black' && run.status==='completed' && run.selected?.length===28 &&
+ const canConfirm = run?.scope==='Black' && run.status==='completed' && run.selected?.length===slotTarget(run) &&
   Number.isFinite(run.finishedAt) && run.finishedAt<=now && now-run.finishedAt<=86400000;
  const options = canConfirm ? {reply_markup:confirmationKeyboard(run)} : {};
  if(page!==undefined) return {text:researchDetails(run,page),options};
  if(!canConfirm) return {text:researchText(run),options};
- const [current,existing] = await Promise.all([
-  reader('/user/subscriptions',{},key,'token'),store.getActiveResearchPlan(),
- ]);
- if(!current.ok||!Array.isArray(current.data)||current.data.length<28) {
+ const current = await reader('/user/subscriptions',{},key,'token');
+ if(!current.ok||!Array.isArray(current.data)) {
   return {text:'Не удалось сверить текущие слоты. Попробуйте открыть план ещё раз.',options:{}};
  }
- const rows = assignResearchSlots(run.selected,current.data,existing?.rows);
+ if(!sameResearchSlots(run,current.data))return {text:'Состав слотов изменился. Нажмите «Запустить анализ», чтобы подобрать подарки на все текущие слоты.',options:{}};
+ const rows = assignResearchSlots(run.selected,current.data);
  const lines = rows.map(row=>{
   const slot = current.data[row.slot-1];
-  const before = `${slot.collectionName} / ${slot.modelNames?.join(', ')||'любая модель'} / ${slot.backdropNames?.join(', ')||'любой фон'}`;
+  const before = slot.collectionName ? `${slot.collectionName} / ${slot.modelNames?.join(', ')||'любая модель'} / ${slot.backdropNames?.join(', ')||'любой фон'}` : 'пустой слот';
   const after = `${row.collection} / ${row.model} / ${row.backdrop}`;
   const previous = slot.portalsAutobuy ? money(slot.portalsAutobuyMaxPrice) : 'выкл.';
   return `${row.slot}. ${before===after?after:`${before} → ${after}`}. ${previous} → потолок ${money(row.ceiling)}.`;
  });
  const date = dateText(run.finishedAt);
- return {text:[`План Black на 28 слотов. Анализ завершён ${date}.`,...lines,confirmationText(run,now)].join('\n'),options};
+ return {text:[`План Black на ${rows.length} слотов. Анализ завершён ${date}.`,...lines,confirmationText(run,now)].join('\n'),options};
 }

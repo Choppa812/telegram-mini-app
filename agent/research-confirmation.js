@@ -1,15 +1,27 @@
 import {createHash} from 'node:crypto';
 import {menuKeyboard} from './bot-menu.js';
 
+export const slotTarget = run => run?.slotTarget ?? 28;
+export const researchPageCount = run => Math.ceil((run?.selected?.length||0)/7);
+
+export function sameResearchSlots(run, slots) {
+ if(run?.slotTarget===undefined)return slots.length===slotTarget(run);
+ const expected = new Set(run.slots.map(slot=>slot._id));
+ return slots.length===slotTarget(run)&&expected.size===slots.length&&
+  new Set(slots.map(slot=>slot._id)).size===slots.length&&slots.every(slot=>expected.has(slot._id));
+}
+
 export function researchToken(run){
  return createHash('sha256').update(JSON.stringify({id:run.id,scope:run.scope,
-  caps:run.collectionCaps,selected:run.selected.map(r=>[r.collection,r.model,r.backdrop,r.ceiling])})).digest('hex').slice(0,16);
+  caps:run.collectionCaps,selected:run.selected.map(r=>[r.collection,r.model,r.backdrop,r.ceiling]),
+  ...(run.slotTarget!==undefined?{slots:run.slots.map(slot=>slot._id).sort()}:{}),
+ })).digest('hex').slice(0,16);
 }
 export function confirmationText(run,now=Date.now()){
- if(!run||run.status!=='completed'||run.selected?.length!==28)return 'Подбор ещё не готов: /researchstatus — состояние. Дождитесь завершённого плана из 28 сочетаний.';
+ if(!run||run.status!=='completed'||run.selected?.length!==slotTarget(run))return 'Подбор ещё не готов: /researchstatus — состояние.';
  if(!Number.isFinite(run.finishedAt)||now-run.finishedAt>86400000||run.finishedAt>now)return 'Подбор устарел. Дождитесь нового ежедневного анализа. Слоты не менялись.';
- return `Проверить основания: /researchdetails 0–3.\nПодтвердить этот план и выставить автобай:\n/confirmplan ${researchToken(run)}\nПеред применением рынок и баланс проверяются заново. Цены могут быть ниже указанных потолков; слабые сочетания не включаются.`;
+ return `Проверить основания: /researchdetails 0–${researchPageCount(run)-1}.\nПодтвердить этот план и выставить автобай:\n/confirmplan ${researchToken(run)}\nПеред применением рынок и баланс проверяются заново. Цены могут быть ниже указанных потолков; слабые сочетания не включаются.`;
 }
 export function confirmationKeyboard(run){
- return menuKeyboard(researchToken(run));
+ return menuKeyboard(researchToken(run),researchPageCount(run));
 }

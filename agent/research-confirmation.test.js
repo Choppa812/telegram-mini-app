@@ -34,6 +34,18 @@ test('paused or expired confirmations cannot publish any orders',async()=>{
  assert.match(await startResearchApply({...f.deps,confirmation,now:f.deps.now+86400001}),/устарел/);
  assert.equal(f.active,null);assert.equal(f.reads,0);assert.equal(f.queued.length,0);
 });
+test('a live 32-slot plan can be confirmed and another added slot invalidates its preview',async()=>{
+ const f=setup(), slots=Array.from({length:32},(_,i)=>({_id:String(i),portalsAutobuy:false}));
+ Object.assign(f.research,{slotTarget:slots.length,slots,
+  selected:Array.from({length:slots.length},(_,i)=>({collection:'Gift '+i,model:'Model',backdrop:'Black',ceiling:20}))});
+ const confirmation=researchToken(f.research);
+ assert.ok(confirmationKeyboard(f.research).keyboard.flat().some(button=>button.text==='Основания 5'));
+ const accountReader=async()=>({ok:true,data:[...slots,{_id:'new'}]});
+ assert.match(await startResearchApply({...f.deps,confirmation,accountReader}),/Состав слотов изменился/);
+ assert.equal(f.queued.length,0);
+ assert.match(await startResearchApply({...f.deps,confirmation,accountReader:async()=>({ok:true,data:slots})}),/32 слотов/);
+ assert.equal(f.active.rows.length,32);
+});
 test('a blocked plan can only be superseded by a fresh confirmed plan after reading the interrupted slot',async()=>{
  const f=setup(),confirmation=researchToken(f.research);
  const blocked={id:f.research.id,status:'blocked',failedSlot:23,rows:[{slot:23,subscriptionId:'22'}]};
@@ -41,7 +53,7 @@ test('a blocked plan can only be superseded by a fresh confirmed plan after read
  assert.match(await startResearchApply({...f.deps,confirmation}),/план остановлен/);
  assert.equal(f.reads,0);
  await f.deps.store.saveActiveResearchPlan({...blocked,id:'previous'});
- assert.match(await startResearchApply({...f.deps,confirmation,accountReader:async()=>({ok:true,data:[]})}),/Не удалось прочитать/);
+ assert.match(await startResearchApply({...f.deps,confirmation,accountReader:async()=>({ok:true,data:Array.from({length:28},(_,i)=>({_id:'other'+i}))})}),/Не удалось прочитать/);
  assert.equal(f.queued.length,0);
  assert.match(await startResearchApply({...f.deps,confirmation}),/Запущено/);
  assert.equal(f.active.id,f.research.id);

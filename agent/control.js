@@ -30,12 +30,19 @@ export function reportText(report) {
   ].filter(Boolean).join('\n');
 }
 
-export async function handleCommand(update, { ownerId, store, send, checkApi, marketOverview, floorOverview, highBlackFloors, inspectGift, feeOverview, turnoverOverview, blackDailySales, blackScan, positionsOverview, blackModels, modelMarkets, crossMarket, variantLeads, variantDetail, variantCross, applyBlack, apply28, applyAll, applyCompetitive, applyPrestige, cleanBlack, catalogScan, catalogAll, reviewCatalog, applyApproved, research28, researchStatus, researchDetails, applyResearch, applyStatus, dashboard, planView }) {
+export async function handleCommand(update, { ownerId, store, send, checkApi, marketOverview, floorOverview, highBlackFloors, inspectGift, feeOverview, turnoverOverview, blackDailySales, blackScan, positionsOverview, blackModels, modelMarkets, crossMarket, variantLeads, variantDetail, variantCross, applyBlack, apply28, applyAll, applyCompetitive, applyPrestige, cleanBlack, catalogScan, catalogAll, reviewCatalog, applyApproved, research28, researchStatus, researchDetails, applyResearch, applyStatus, dashboard, planView, buyChances }) {
   let m = update?.message;
   if (!ownerId || m?.chat?.type !== 'private' || String(m?.from?.id) !== String(ownerId) || String(m?.chat?.id) !== String(ownerId)) return false;
   m = {...m,text:menuCommand(typeof m.text==='string' ? m.text.trim() : '')};
   const command = (m.text || '').trim().split(/\s/)[0].split('@')[0].toLowerCase();
   if (!Number.isSafeInteger(update.update_id)) return false;
+  if(command==='/buychances'){
+    let report;
+    try { report=await buyChances(); }
+    catch { report='Не удалось запустить отчёт «Шансы покупки». Попробуйте ещё раз.'; }
+    await send(report);
+    return true;
+  }
   if(command==='/dashboard'||command==='/plan'){
     try {
       if(command==='/dashboard') await send(await dashboard());
@@ -56,14 +63,14 @@ export async function handleCommand(update, { ownerId, store, send, checkApi, ma
  try{await send(await applyStatus()||'Применение полного плана ещё не запускалось.');}catch{await send('Не удалось проверить фактическое состояние через API. Слоты не менялись.');}
  }else if(command==='/researchdetails'){
  const arg=(m.text||'').trim().split(/\s+/)[1];const page=Number(arg);
- if(!arg||!Number.isInteger(page)||page<0||page>3)await send('Укажите страницу /researchdetails 0–3.');
+ if(!arg||!Number.isSafeInteger(page)||page<0)await send('Укажите номер страницы, например /researchdetails 0.');
  else try{
    const view=planView ? await planView(page) : {text:await researchDetails(page)};
    for(const part of splitTelegramText(view.text))await send(part,view.options);
  }catch{await send('Детали подбора недоступны. Слоты не менялись.');}
  }else if(command==='/applyresearch28'||command==='/confirmplan'){
  if(await store.isPaused())await send('Автонастройка на паузе.');
- else try{const token=command==='/confirmplan'?(m.text||'').trim().split(/\s+/)[1]:undefined; if(command==='/confirmplan'&&!/^[a-f0-9]{16}$/.test(token||''))await send('Используйте команду подтверждения из итогового отчёта: /researchstatus.');else await send(await applyResearch(token));}catch{await send('Применение не запущено: нужен завершённый свежий анализ 28 вариантов либо восстановление доступа. Слоты не менялись.');}
+ else try{const token=command==='/confirmplan'?(m.text||'').trim().split(/\s+/)[1]:undefined; if(command==='/confirmplan'&&!/^[a-f0-9]{16}$/.test(token||''))await send('Используйте команду подтверждения из итогового отчёта: /researchstatus.');else await send(await applyResearch(token));}catch{await send('Применение не запущено: нужен завершённый свежий анализ на все текущие слоты либо восстановление доступа. Слоты не менялись.');}
  }else if(command==='/research28'||command==='/researchstatus'||command==='/researchdiverse'||command==='/researchaudit'||command==='/researchfill'||command==='/researchall'||command==='/researchretry'){
  try{const report=command==='/researchstatus'?await researchStatus():await research28(command==='/researchdiverse',command==='/researchaudit',command==='/researchfill',command==='/researchall',command==='/researchretry');for(const part of splitTelegramText(report))await send(part);}catch(error){const code=/^(ACCOUNT_READ_FAILED|INVALID_BALANCE|RESEARCH_BUSY|STORE_UNAVAILABLE|STORE_COMMAND_FAILED|SATELLITE_CONFIGURATION_MISSING)$/.test(error.message)?error.message:'RESEARCH_UNAVAILABLE';await send('Подбор портфеля недоступен: '+code+'. Слоты не менялись.');}
  }else if(command==='/applyapproved'){
@@ -146,7 +153,7 @@ export async function handleCommand(update, { ownerId, store, send, checkApi, ma
     } catch (error) { await send(`Black — настройка прервана: ${String(error?.message||'ERROR').replace(/[^\p{L}\p{N}_ .,;:()\[\]-]/gu,'').slice(0,150)}. Проверьте /positions Vice Cream и /positions Chill Flame.`); }
   } else if (command === '/positions') {
     const filter=(m.text||'').trim().replace(/^\S+\s*/,'').trim();
-    try { await send(await positionsOverview(filter)); }
+    try { for(const part of splitTelegramText(await positionsOverview(filter)))await send(part); }
     catch { await send('Текущие слоты не удалось прочитать.'); }
   } else if (command === '/highfloors') {
     try { await send(await highBlackFloors()); }

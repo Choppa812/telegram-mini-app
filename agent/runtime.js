@@ -28,6 +28,13 @@ export function runtime(env = process.env, fetcher = fetch) {
     saveActiveResearchPlan: row => redis('SET',prefix+'active-research-plan',JSON.stringify(row)),
     getResearchRun: async () => decode(await redis('GET',prefix+'research-run')),
     saveResearchRun: row => redis('SET',prefix+'research-run',JSON.stringify(row),'EX','604800'),
+    getChancesRun: async () => decode(await redis('GET',prefix+'buy-chances-run')),
+    saveChancesRun: row => redis('SET',prefix+'buy-chances-run',JSON.stringify(row),'EX','86400'),
+    acquireChancesLease: async () => {
+      const token=randomUUID();
+      return await redis('SET',prefix+'buy-chances-lease',token,'NX','EX','330') ? token : null;
+    },
+    releaseChancesLease: token=>redis('EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0",1,prefix+'buy-chances-lease',token),
     acquireCatalogLease: async () => {const token=randomUUID();return await redis('SET',prefix+'catalog-lease',token,'NX','EX','330')?token:null;},
     releaseCatalogLease: token=>redis('EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0",1,prefix+'catalog-lease',token),
     getCatalogRun: async () => decode(await redis('GET',prefix+'catalog-run')),

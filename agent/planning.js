@@ -12,8 +12,8 @@ export async function readPositions(key, fetcher=fetch) {
 export function positionsText(result, filter='') {
   if (!result?.ok) return `Слоты не удалось прочитать: HTTP ${(result?.statuses||[]).join('/')}.`;
   const f=n=>Number.isFinite(n)?n.toFixed(2):'—';
-  const rows=result.rows.map((s,i)=>({s,i})).filter(({s})=>!filter||s.collection.toLowerCase().includes(filter.toLowerCase()));
-  return [`Gift Satellite — текущие слоты. Баланс ${f(result.balance)} TON; слотов ${result.rows.length}/${result.limit??'?'}, глобальный автобай ${result.autobuyEnabled===null?'?':result.autobuyEnabled?'вкл':'выкл'}.`,...rows.map(({s,i})=>`${i+1}. ${s.collection}, фон ${s.backdrops.join(',')||'любой'}, модели ${filter?(s.models.join(',')||'любые'):`${s.models.length||'все'} шт.`}, ${s.active?'автобай':'без автобая'} ${f(s.maxPrice)} TON × ${s.quantity??'?'} [${s.markets.join(',')}]`),'Чтение без изменений.'].join('\n').slice(0,3900);
+  const rows=result.rows.map((s,i)=>({s,i})).filter(({s})=>!filter||s.collection?.toLowerCase().includes(filter.toLowerCase()));
+  return [`Gift Satellite — текущие слоты. Баланс ${f(result.balance)} TON; слотов ${result.rows.length}/${result.limit??'?'}, глобальный автобай ${result.autobuyEnabled===null?'?':result.autobuyEnabled?'вкл':'выкл'}.`,...rows.map(({s,i})=>`${i+1}. ${s.collection||"пустой слот"}, фон ${s.backdrops.join(',')||'любой'}, модели ${filter?(s.models.join(',')||'любые'):`${s.models.length||'все'} шт.`}, ${s.active?'автобай':'без автобая'} ${f(s.maxPrice)} TON × ${s.quantity??'?'} [${s.markets.join(',')}]`),'Чтение без изменений.'].join('\n');
 }
 
 export async function readBlackModels(collection,key,fetcher=fetch,now=new Date(),pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {

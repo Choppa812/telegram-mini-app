@@ -4,7 +4,7 @@ import { readCrossMarket } from './cross.js';
 import { readSatellite } from './satellite.js';
 import { competitivePrice } from './competitive.js';
 import { scanCatalog } from './catalog-scan.js';
-import {confirmationText,confirmationKeyboard} from './research-confirmation.js';
+import {confirmationText,confirmationKeyboard,researchPageCount,sameResearchSlots,slotTarget} from './research-confirmation.js';
 
 const identity=r=>JSON.stringify([r.collection,r.model,r.backdrop]);
 const runningResearch = run => ['running','discovering'].includes(run?.status);
@@ -37,10 +37,10 @@ export function researchCandidates(rows,balance,runId,slots){
   for(const group of groups.values())if(group.length&&result.length<160)add(group.shift());
  return result;
 }
-export function rankResearch(rows){
+export function rankResearch(rows,limit=28){
  return diversifySelection([...rows].sort((a,b)=>
   Math.min(b.history.day.count,b.history.week.count/7)-Math.min(a.history.day.count,a.history.week.count/7)||
-  b.history.week.count-a.history.week.count||a.collection.localeCompare(b.collection))).slice(0,28);
+  b.history.week.count-a.history.week.count||a.collection.localeCompare(b.collection))).slice(0,limit);
 }
 export async function startResearch({store,key,enqueue,send,diversify=false,audit=false,fill=false,all=false,retry=false,scheduledDay,accountReader=readSatellite,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
  // Queue sends are pinned to the sending deployment. A correction must acquire
@@ -80,15 +80,15 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   if(all){
    if(await store.isPaused?.())return 'Автонастройка на паузе. Нажмите «Продолжить», чтобы запустить анализ.';
    if(!scheduledDay && (await store.getActiveResearchPlan?.())?.status==='applying')return 'Сначала дождитесь завершения применения текущего плана.';
-   if(previous?.fullCatalog&&['running','discovering'].includes(previous.status)){
+   const [profile,subs]=await Promise.all([accountReader('/user/me',{},key,'token'),accountReader('/user/subscriptions',{},key,'token')]);
+   if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||!subs.data.length)throw Error('ACCOUNT_READ_FAILED');
+   if(previous?.fullCatalog&&runningResearch(previous)&&slotTarget(previous)===subs.data.length&&sameResearchSlots(previous,subs.data)){
     await store.releaseCatalogLease(lease);
     await enqueue('catalog-scan',{kind:'research',run:previous.id,index:previous.index,...(previous.status==='discovering'?{discoveryIndex:previous.discoveryIndex}:{})},{idempotencyKey:previous.id+':all-resume:'+previous.index+':'+previous.discoveryIndex+':'+Math.floor(Date.now()/60000),retentionSeconds:604800});
     return researchText(previous);
    }
-   const [profile,subs]=await Promise.all([accountReader('/user/me',{},key,'token'),accountReader('/user/subscriptions',{},key,'token')]);
-   if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length<28)throw Error('ACCOUNT_READ_FAILED');
    const balance=Number(profile.data.tonBalance);if(!Number.isFinite(balance)||balance<=0)throw Error('INVALID_BALANCE');
-   const run={id:randomUUID(),scope:'Black',fullCatalog:true,status:'discovering',startedAt:Date.now(),index:0,balance,slots:subs.data,candidates:researchCandidates([],balance,'',subs.data),selected:[],qualified:[],rejected:[],coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,...(scheduledDay?{scheduledDay}: {})};
+   const run={id:randomUUID(),scope:'Black',fullCatalog:true,status:'discovering',startedAt:Date.now(),index:0,balance,slotTarget:subs.data.length,slots:subs.data,candidates:researchCandidates([],balance,'',subs.data),selected:[],qualified:[],rejected:[],coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,...(scheduledDay?{scheduledDay}: {})};
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research',run:run.id,index:0,discoveryIndex:0},{idempotencyKey:run.id+':all:0',retentionSeconds:604800});
    return researchText(run);
@@ -100,7 +100,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     return researchText(previous);
    }
    const [profile,subs]=await Promise.all([readSatellite('/user/me',{},key,'token'),readSatellite('/user/subscriptions',{},key,'token')]);
-   if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length<28)throw Error('ACCOUNT_READ_FAILED');
+   if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||!subs.data.length)throw Error('ACCOUNT_READ_FAILED');
    const balance=Number(profile.data.tonBalance);if(!Number.isFinite(balance)||balance<=0)throw Error('INVALID_BALANCE');
    const selected=[];
    for(const s of subs.data.filter(s=>s.portalsAutobuy===true&&s.portalsAutobuyQuantity===1)){
@@ -109,10 +109,10 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     if(!r)throw Error('ACTIVE_ORDER_NOT_IN_RESEARCH');
     selected.push({...r,ceiling:Number(s.portalsAutobuyMaxPrice),retained:true});
    }
-   if(selected.length>=28)return 'Активны 28 или больше ставок; свободных мест в плане нет.';
+   if(selected.length>=subs.data.length)return 'Все имеющиеся слоты активны.';
    const occupied=new Set(subs.data.filter(s=>s.modelNames?.length===1&&s.backdropNames?.length===1).map(s=>identity({collection:s.collectionName,model:s.modelNames[0],backdrop:s.backdropNames[0]})));
    const candidates=(previous?.candidates||[]).filter(r=>r.backdrop==='Black'&&!occupied.has(identity(r))).sort((a,b)=>(b.day?.count||0)-(a.day?.count||0));
-   const run={id:randomUUID(),scope:'Black',status:candidates.length?'running':'discovering',startedAt:Date.now(),index:0,balance,slots:subs.data,candidates,selected,rejected:[],collectionCaps:{'Chill Flame':3},preserveExisting:true,discoveryIndex:previous?.discoveryIndex??0,discoveryTotal:previous?.discoveryTotal??132};
+   const run={id:randomUUID(),scope:'Black',status:candidates.length?'running':'discovering',startedAt:Date.now(),index:0,balance,slotTarget:subs.data.length,slots:subs.data,candidates,selected,rejected:[],collectionCaps:{'Chill Flame':3},preserveExisting:true,discoveryIndex:previous?.discoveryIndex??0,discoveryTotal:previous?.discoveryTotal??132};
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research',run:run.id,index:0,...(run.status==='discovering'?{discoveryIndex:run.discoveryIndex}:{})},{idempotencyKey:run.id+':fill:0',retentionSeconds:604800});
    return researchText(run);
@@ -127,7 +127,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     if(ceiling>0)selected.push({...r,ceiling});
    }
    previous={...previous,id:randomUUID(),revisedAt:Date.now(),selected};
-   previous.status=selected.length===28?'completed':previous.index<previous.candidates.length?'running':(previous.discoveryIndex??0)<(previous.discoveryTotal??132)?'discovering':'insufficient';
+   previous.status=selected.length===slotTarget(previous)?'completed':previous.index<previous.candidates.length?'running':(previous.discoveryIndex??0)<(previous.discoveryTotal??132)?'discovering':'insufficient';
    previous.discoveryIndex??=0;await store.saveResearchRun(previous);
    if(previous.status==='completed')return researchText(previous);
   }
@@ -157,10 +157,10 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   }
   const catalog=await store.getCatalogRun();if(!catalog?.total)throw Error('NO_CATALOG');
   const [profile,subs]=await Promise.all([readSatellite('/user/me',{},key,'token'),readSatellite('/user/subscriptions',{},key,'token')]);
-  if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length<28)throw Error('ACCOUNT_READ_FAILED');
+  if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||!subs.data.length)throw Error('ACCOUNT_READ_FAILED');
   const balance=Number(profile.data.tonBalance);if(!Number.isFinite(balance)||balance<=0)throw Error('INVALID_BALANCE');
   const rows=await store.getCatalogRows(catalog.total);
-  const run={id:randomUUID(),scope:'Black',status:'running',startedAt:Date.now(),index:0,balance,slots:subs.data,
+  const run={id:randomUUID(),scope:'Black',status:'running',startedAt:Date.now(),index:0,balance,slotTarget:subs.data.length,slots:subs.data,
    candidates:researchCandidates(rows,balance,catalog.id,subs.data),selected:[],rejected:[],collectionCaps:{'Chill Flame':3}};
   // Reuse discoveries as candidates, never as sales evidence. Each is checked
   // again against current complete exact history and all five marketplaces.
@@ -199,7 +199,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
      if(run.retryIndices){
       run.coverage[scannedIndex]=coverage[0];run.retryCursor++;
       run.discoveryIndex=run.retryIndices[run.retryCursor]??result.catalogTotal;
-      run.status=run.retryCursor<run.retryIndices.length?'discovering':run.index<run.candidates.length?'running':run.selected.length===28?'completed':'insufficient';
+      run.status=run.retryCursor<run.retryIndices.length?'discovering':run.index<run.candidates.length?'running':run.selected.length===slotTarget(run)?'completed':'insufficient';
      }else{
       run.coverage.push(...coverage);
       run.status=run.discoveryIndex<result.catalogTotal?'discovering':run.candidates.length?'running':'insufficient';
@@ -242,12 +242,12 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    }
    }
    if(selected){
-    if(run.fullCatalog){run.qualified.push(selected);run.selected=rankResearch(run.qualified);}
+    if(run.fullCatalog){run.qualified.push(selected);run.selected=rankResearch(run.qualified,slotTarget(run));}
     else run.selected.push(selected);
    }else run.rejected.push({collection,model,backdrop,reason});
    run.index++;
-   run.status=run.fullCatalog?(run.index<run.candidates.length?'running':run.selected.length===28?'completed':'insufficient'):
-    run.selected.length===28?'completed':run.index===run.candidates.length?(run.discoveryIndex===undefined||run.discoveryIndex<run.discoveryTotal?'discovering':'insufficient'):'running';
+   run.status=run.fullCatalog?(run.index<run.candidates.length?'running':run.selected.length===slotTarget(run)?'completed':'insufficient'):
+    run.selected.length===slotTarget(run)?'completed':run.index===run.candidates.length?(run.discoveryIndex===undefined||run.discoveryIndex<run.discoveryTotal?'discovering':'insufficient'):'running';
    if(['completed','insufficient'].includes(run.status))run.finishedAt=Date.now();
    if(run.status==='discovering'&&run.discoveryIndex===undefined)run.discoveryIndex=0;
    run.progressAt=Date.now();
@@ -293,13 +293,14 @@ export function splitTelegramText(text) {
 }
 export function researchText(run){
  if(!run)return 'Подбор портфеля ещё не запущен.';
- const lines=[`Подбор 28 слотов только Black: ${run.status}; проверено ${run.index}/${run.candidates.length}; подтверждено ${run.selected.length}/28.`,
+ const lines=[`Подбор на ${slotTarget(run)} слотов, фон Black: ${run.status}; проверено ${run.index}/${run.candidates.length}; подтверждено ${run.selected.length}/${slotTarget(run)}.`,
   ...(run.fullCatalog?[`Новый обход всех коллекций: ${run.coverage.length}/${run.discoveryTotal??'?'}; полная история у ${run.coverage.filter(r=>r.complete).length}, неполная у ${run.coverage.filter(r=>!r.complete).length}.`,
    `Данные с ${new Date(run.startedAt).toISOString()}${run.finishedAt?' по '+new Date(run.finishedAt).toISOString():''}; баланс при запуске ${run.balance.toFixed(2)} TON.`,
    'Сравниваются все найденные кандидаты; список предварительный до завершения. Приоритет — устойчивый оборот точного сочетания.']:[]),
   ...(run.preserveExisting?[`Действующих ставок сохраняется: ${run.selected.filter(r=>r.retained).length}; изменения только для свободных мест.`]:[]),
   ...(run.collectionCaps?.['Chill Flame']===3?['Chill Flame: максимум 3 слота; остальные — другие коллекции.']:[]),
   ...(run.discoveryIndex!==undefined&&!run.fullCatalog?[`Дополнительный сбор Black: ${run.discoveryIndex}/${run.discoveryTotal??132} коллекций.`]:[]),
+  ...(run.status==='insufficient'?[`Для ${slotTarget(run)-run.selected.length} слотов не хватило подходящих сочетаний.`]:[]),
   ...(run.status==='running'?[`Следующий: ${run.candidates[run.index]?.collection} / ${run.candidates[run.index]?.model} / ${run.candidates[run.index]?.backdrop}.`]:[]),
   ...(['completed','insufficient'].includes(run.status)&&run.rejected?.length
    ? [`Причины отклонений: ${Object.entries(run.rejected.reduce((counts,{reason})=>{
@@ -307,16 +308,18 @@ export function researchText(run){
     },{})).map(([reason,count])=>`${reason} — ${count}`).join(', ')}.`] : []),
   ...run.selected.map((r,i)=>`${i+1}. ${r.collection} / ${r.model} / ${r.backdrop}: до ${r.ceiling.toFixed(2)} TON; ${r.history.day.count}/${r.history.week.count} продаж.`),
   ...(run.scheduledDay?[`Ежедневный поиск за ${run.scheduledDay}. Новых сочетаний в подборке: ${run.selected.filter(r=>!run.slots.some(s=>s.collectionName===r.collection&&JSON.stringify(s.modelNames)==JSON.stringify([r.model])&&JSON.stringify(s.backdropNames)==JSON.stringify([r.backdrop]))).length}.`,
-   'Источники: агрегатор Gift Satellite по пяти площадкам. Новый состав — только после вашего согласования; /researchdetails 0–3 — основания.']:[]),
+   'Источники: агрегатор Gift Satellite по пяти площадкам. Новый состав — только после вашего согласования; кнопки «Основания» показывают расчёты.']:[]),
   'Требуется полная точная история: минимум 2 продажи за сутки и 8 за неделю. Ценовые расхождения более чем вдвое исключаются. Покупка: 3%; продажа: резерв 2%; запас 1,5 TON до переводов. Это анализ; слоты не изменялись.'];
  if(run.status==='completed')lines.push(confirmationText(run));
  return lines.join('\n');
 }
 
 export function researchDetails(run,page){
- if(!run||!Number.isInteger(page)||page<0||page>3)return 'Укажите страницу /researchdetails 0–3.';
+ const pages=researchPageCount(run);
+ if(!pages)return 'Пока нет сочетаний с расчётом.';
+ if(!Number.isInteger(page)||page<0||page>=pages)return `Укажите номер страницы от 0 до ${pages-1}.`;
  const fixed=n=>Number.isFinite(n)?n.toFixed(2):'нет';
- return [`Детали нового подбора; ${run.status}; страница ${page+1}/4.`,
+ return [`Детали нового подбора; ${run.status}; страница ${page+1}/${pages}.`,
   ...(page===0&&run.fullCatalog?[`Неполная общая история: ${(run.coverage||[]).filter(r=>!r.complete).map(r=>r.collection+' ('+r.error+')').join('; ')||'нет'}.`]:[]),
   ...run.selected.slice(page*7,page*7+7).map((r,i)=>{
    const floors=r.market.rows.map(m=>m.floor).filter(f=>Number.isFinite(f)&&f>0);

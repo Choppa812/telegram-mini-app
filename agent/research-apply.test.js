@@ -17,20 +17,18 @@ test('paused application makes no financial writes and retains its checkpoint',a
  await processResearchApply({run:'r',index:3},{store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getActiveResearchPlan:async()=>plan,isPaused:async()=>true},apply:async()=>{writes++;}});
  assert.equal(writes,0);assert.equal(plan.index,3);
 });
-test('a 32-slot account uses 28 slots and keeps every active slot in the plan',()=>{
- const selected=Array.from({length:28},(_,i)=>({collection:'Gift '+i,model:'Model',backdrop:'Black',ceiling:10}));
- const slots=Array.from({length:32},(_,i)=>({_id:String(i),collectionName:'Gift '+i,modelNames:['Model'],backdropNames:['Black'],portalsAutobuy:i>=4}));
- const rows=assignResearchSlots(selected,slots);
- assert.equal(rows.length,28);
- assert.deepEqual(rows.map(row=>row.slot),Array.from({length:28},(_,i)=>i+5));
-});
-test('adding and reordering empty slots preserves the existing set of managed IDs',()=>{
- const selected=Array.from({length:28},(_,i)=>({collection:'Gift '+i,model:'Model',backdrop:'Black',ceiling:10}));
- const original=Array.from({length:28},(_,i)=>({_id:String(i),collectionName:'Old '+i,modelNames:['Model'],backdropNames:['Black'],portalsAutobuy:i<20}));
- const previous=assignResearchSlots(selected,original);
- const extra=Array.from({length:4},(_,i)=>({_id:'extra'+i,collectionName:'Gift '+i,modelNames:['Model'],backdropNames:['Black'],portalsAutobuy:false}));
- const rows=assignResearchSlots(selected,[...extra,...original].reverse(),previous);
- assert.deepEqual(new Set(rows.map(row=>row.subscriptionId)),new Set(original.map(row=>row._id)));
+test('a 32-slot plan fills each added empty slot and keeps exact assignments after reordering',()=>{
+ const selected=Array.from({length:32},(_,i)=>({collection:'Gift '+i,model:'Model',backdrop:'Black',ceiling:10}));
+ const original=Array.from({length:28},(_,i)=>({_id:String(i),collectionName:'Gift '+i,modelNames:['Model'],backdropNames:['Black'],portalsAutobuy:i<20}));
+ const extra=Array.from({length:4},(_,i)=>({_id:'extra'+i,portalsAutobuy:false}));
+ const slots=[...extra,...original];
+ const map=state=>new Map(assignResearchSlots(selected,state).map(row=>[row.subscriptionId,row.collection]));
+ const first=map(slots);
+ assert.equal(first.size,32);
+ assert.equal(first.get('0'),'Gift 0');
+ assert.equal(first.get('extra0'),'Gift 28');
+ assert.equal(first.get('extra3'),'Gift 31');
+ assert.deepEqual(first,map([...slots].reverse()));
 });
 test('colored slot 7 is assigned a Black replacement before other unused slots',()=>{
  const selected=Array.from({length:28},(_,i)=>({collection:'Gift '+i,model:'Model',backdrop:'Black',ceiling:10}));

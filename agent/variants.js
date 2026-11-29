@@ -3,9 +3,9 @@ import { fetchReadWithRetry } from './read-retry.js';
 const validName = value => typeof value === 'string' && /^[^\p{C}\\/]{1,80}$/u.test(value);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function history(collection, key, { model, backdrop, days, maxPages = 12, fetcher = fetch, pause = wait }) {
+async function history(collection, key, { model, backdrop, days, maxPages = 12, fetcher = fetch, pause = wait, now = Date.now() }) {
   if (!validName(collection) || (model && !validName(model)) || (backdrop && !validName(backdrop)) || !key) throw new Error('INVALID_VARIANT_REQUEST');
-  const now = Date.now(), cutoff = now - days * 86400000;
+  const cutoff = now - days * 86400000;
   const sales = [];
   let complete = false;
   for (let page = 0; page < maxPages; page++) {
@@ -29,6 +29,11 @@ async function history(collection, key, { model, backdrop, days, maxPages = 12, 
     if (data.content.length < 20 || !times.length || times.at(-1) < cutoff) { complete = true; break; }
   }
   return { ok: true, sales, complete };
+}
+
+export function readVariantSales(collection, model, backdrop, key, options = {}) {
+  if (!validName(model) || !validName(backdrop)) throw new Error('INVALID_VARIANT_REQUEST');
+  return history(collection,key,{days:7,...options,model,backdrop});
 }
 
 const stats = rows => {
