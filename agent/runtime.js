@@ -30,6 +30,14 @@ export function runtime(env = process.env, fetcher = fetch) {
     saveResearchRun: row => redis('SET',prefix+'research-run',JSON.stringify(row),'EX','604800'),
     getChancesRun: async () => decode(await redis('GET',prefix+'buy-chances-run')),
     saveChancesRun: row => redis('SET',prefix+'buy-chances-run',JSON.stringify(row),'EX','86400'),
+    saveMarketObservation: (runId, snapshot) => redis('EVAL',
+      "redis.call('HSET',KEYS[1],ARGV[1],ARGV[2]); redis.call('EXPIRE',KEYS[1],691200); return 1",
+      1,prefix+'observations:'+new Date(snapshot.accountAt).toISOString().slice(0,10),`${runId}:${snapshot.slotId}`,JSON.stringify(snapshot)),
+    getMarketObservations: async now => {
+      const dates=Array.from({length:8},(_,i)=>new Date(now-i*86400000).toISOString().slice(0,10));
+      const values=await Promise.all(dates.map(date=>redis('HVALS',prefix+'observations:'+date)));
+      return values.flat().map(decode).filter(row=>row.accountAt>=now-7*86400000&&row.accountAt<=now);
+    },
     acquireChancesLease: async () => {
       const token=randomUUID();
       return await redis('SET',prefix+'buy-chances-lease',token,'NX','EX','330') ? token : null;

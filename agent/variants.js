@@ -65,8 +65,8 @@ export async function readVariant(collection, model, backdrop, key, options = {}
   if (!validName(model) || !validName(backdrop)) throw new Error('INVALID_VARIANT_REQUEST');
   const result = await history(collection, key, { model, backdrop, days: 7, maxPages: 12, ...options });
   if (!result.ok) return result;
-  const dailyCutoff = Date.now() - 86400000;
-  return { ok: true, collection, model, backdrop, complete: result.complete, day: stats(result.sales.filter(row => Date.parse(row.soldAt) >= dailyCutoff)), week: stats(result.sales) };
+  const dailyCutoff = (options.now ?? Date.now()) - 86400000;
+  return { ok: true, collection, model, backdrop, complete: result.complete, day: stats(result.sales.filter(row => Date.parse(row.soldAt) >= dailyCutoff)), week: stats(result.sales), ...(options.includeSales ? {sales:result.sales} : {}) };
 }
 
 export function variantText(result) {

@@ -2,7 +2,7 @@ const BASE = 'https://gift-satellite.dev/api';
 export const LISTING_MARKETS = Object.freeze(['tg', 'portals', 'tonnel', 'mrkt', 'onchain']);
 import { fetchReadWithRetry } from './read-retry.js';
 
-export async function readCrossMarket(collection, key, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), backdrop = 'Black', model = '') {
+export async function readCrossMarket(collection, key, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), backdrop = 'Black', model = '', {captureListings=false} = {}) {
   if (typeof collection !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(collection) || !key) throw new Error('INVALID_CROSS_REQUEST');
   if (typeof backdrop !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(backdrop)) throw new Error('INVALID_BACKDROP');
   if (model && (typeof model !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(model))) throw new Error('INVALID_MODEL');
@@ -23,9 +23,14 @@ export async function readCrossMarket(collection, key, fetcher = fetch, pause = 
       rows.push({market,error:'INVALID_JSON'}); continue;
     }
     if (!Array.isArray(data)) { rows.push({market,error:'INVALID_RESPONSE_SHAPE'}); continue; }
-    const listings = data.filter(item => item?.backdropName === backdrop && (!model || item?.modelName === model) && (!item.currency || item.currency === 'ton') && Number.isFinite(Number(item.normalizedPrice)) && Number(item.normalizedPrice) > 0)
-      .map(item => ({ model: item.modelName, price: Number(item.normalizedPrice) })).sort((a, b) => a.price - b.price);
-    rows.push({ market, count: listings.length, floor: listings[0]?.price ?? null, fifth: listings[4]?.price ?? null, listings });
+    const matched = data.filter(item => item?.backdropName === backdrop && (!model || item?.modelName === model) && (!item.currency || item.currency === 'ton') && Number.isFinite(Number(item.normalizedPrice)) && Number(item.normalizedPrice) > 0)
+      .sort((a,b)=>Number(a.normalizedPrice)-Number(b.normalizedPrice));
+    const listings = matched.map(item => ({ model: item.modelName, price: Number(item.normalizedPrice),
+      ...(captureListings && typeof item.slug==='string' && item.slug.length<=100 ? {slug:item.slug} : {}) }));
+    const floor=listings[0]?.price ?? null;
+    const nearFloor = new Set(matched.filter(item=>item.normalizedPrice<=floor*1.08).map(item=>item.slug||item.giftId).filter(Boolean));
+    rows.push({ market, count: listings.length, floor, fifth: listings[4]?.price ?? null, distinctNearFloor:nearFloor.size, listings,
+      ...(captureListings ? {observedAt:Date.now()} : {}) });
     await pause(market === 'tg' ? 1500 : 550);
   }
   return { ok: rows.every(row=>!row.error), collection, backdrop, model, rows, writesPerformed: 0 };

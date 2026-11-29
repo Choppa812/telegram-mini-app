@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { readSatellite } from './satellite.js';
-import { readVariantSales } from './variants.js';
+import { readVariant } from './variants.js';
 import { splitTelegramText } from './portfolio-research.js';
+import { readCrossMarket } from './cross.js';
+import { competitivePrice } from './competitive.js';
+import { BUY_FEE, BUY_MARKETS, marketName, compareBids } from './opportunities.js';
+import { captureMarketObservation, observationText } from './market-observations.js';
 
 const DAY = 86400000;
-const BUY_FEE = .03;
-const buyMarkets = {telegram:'autobuyTg',portals:'autobuyPortals',tonnel:'autobuyTonnel',mrkt:'autobuyMrkt'};
-const marketName = value => value==='tg' ? 'telegram' : value;
 
 export function countBuyChances(sales,{now,markets,limit,balance}) {
  const day = {market:0,underLimit:0,affordable:0}, week = {...day};
@@ -30,10 +31,10 @@ export function countBuyChances(sales,{now,markets,limit,balance}) {
 }
 
 function snapshotSlot(slot,index) {
- const markets=Object.keys(buyMarkets).filter(market=>slot[buyMarkets[market]]===true);
+ const markets=Object.keys(BUY_MARKETS).filter(market=>slot[BUY_MARKETS[market]]===true);
  const limit=Number(slot.portalsAutobuyMaxPrice);
  const collection=slot.collectionName, model=slot.modelNames?.[0], backdrop=slot.backdropNames?.[0];
- const result={number:index+1,collection,model,backdrop,markets,limit};
+ const result={id:slot._id,number:index+1,collection,model,backdrop,markets,limit};
  if(!collection)return {...result,skip:'пустой слот'};
  if(slot.portalsAutobuy!==true||!(Number(slot.portalsAutobuyQuantity)>0))return {...result,skip:'автобай выключен или количество исчерпано'};
  if(slot.modelNames?.length!==1||slot.backdropNames?.length!==1||backdrop!=='Black'||
@@ -84,19 +85,30 @@ function reportText(run) {
   const title=`№${slot.number} ${[slot.collection,slot.model,slot.backdrop].filter(Boolean).join(' / ')}`;
   if(!count)return `${title} — ${slot.skip||'история недоступна'}.`;
   const perPeriod=field=>`${count.day[field]}/${count.week[field]}`;
-  return `${title}, лимит ${money(slot.limit)} TON. ${perPeriod('market')} продаж на площадках слота, ${perPeriod('underLimit')} по цене в лимите, ${day(count)} доступны с комиссией. Мин. сделка: ${count.min===null?'—':money(count.min)+' TON'}${result.complete?'':' (история неполная)'}.`;
+  const comparison=result.comparison;
+  const bids=comparison?.scenarios.map(s=>`${money(s.price)} → ${s.day}/${s.week}`).join(', ');
+  return `${title}, лимит ${money(slot.limit)} TON. ${perPeriod('market')} продаж на площадках слота, ${perPeriod('underLimit')} в пределах ставки, ${day(count)} по цене и балансу с комиссией. Мин. сделка: ${count.min===null?'—':money(count.min)+' TON'}${result.complete?'':' (история неполная)'}.${comparison?`\nСравнение ставок (TON → сделки 24 ч/7 д): ${bids||'нет расчётного потолка'}.${comparison.suspicious?` Отдельно аномально дешёвых: ${comparison.suspicious}.`:''}`:''}`;
  });
+ const extra=(value,row)=>value.week-row.comparison.current.week;
+ const suggestions=numbers.flatMap(row=>{
+  const comparison=row.comparison;
+  const candidate=comparison?.trial||comparison?.scenarios.at(-1);
+  return candidate&&candidate.price>row.slot.limit&&extra(candidate,row)>=2?[{row,candidate}]:[];
+ }).sort((a,b)=>extra(b.candidate,b.row)-extra(a.candidate,a.row)||b.candidate.net-a.candidate.net).slice(0,5);
  return [
   `Шансы покупки за 24 ч / 7 дней. Снимок на ${date} МСК, баланс ${money(run.balance)} TON.`,
   `Проверено слотов: ${run.slots.length}. С данными: ${numbers.length}, из них с полной историей за 7 дней: ${numbers.filter(result=>result.complete).length}.`,
   `Слотов с хотя бы одной сделкой в пределах лимита и баланса: ${numbers.filter(result=>result.count.day.affordable>0).length} за сутки и ${numbers.filter(result=>result.count.week.affordable>0).length} за неделю.`,
   ...(run.globalEnabled!==true?['Глобальный автобай выключен или его статус недоступен. Цифры ниже показывают только прохождение фильтров цены.']:[]),
+  ...(suggestions.length?['Ставки для отдельного согласования. Запас указан после 3% покупки и резерва 2% на продажу, до переводов.',
+   ...suggestions.map(({row,candidate})=>`${row.slot.collection} / ${row.slot.model}: ${money(row.slot.limit)} → ${money(candidate.price)} TON, +${extra(candidate,row)} сделок за неделю, запас ${money(candidate.net)} TON${candidate.spread!==undefined?', узкий разброс цен':''}.`)]:[]),
+  ...(run.journal||[]),
   ...lines,
   'Источник — завершённые сделки Gift Satellite. Считаем по текущим лимитам, доступному сейчас балансу и 3% комиссии. История не показывает, увидел ли автобай объявление раньше других покупателей.',
  ].join('\n');
 }
 
-export async function processBuyChances(message,{store,key,send,enqueue,readSales=readVariantSales}) {
+export async function processBuyChances(message,{store,key,send,enqueue,readSales=readVariant,marketReader=readCrossMarket,reader=readSatellite}) {
  const lease=await store.acquireChancesLease();
  if(!lease)throw Error('BUY_CHANCES_BUSY');
  let run;
@@ -108,11 +120,26 @@ export async function processBuyChances(message,{store,key,send,enqueue,readSale
    const row={slot};
    if(!slot.skip){
     let result;
-    try {result=await readSales(slot.collection,slot.model,slot.backdrop,key,{now:run.startedAt,maxPages:12});}
+    try {result=await readSales(slot.collection,slot.model,slot.backdrop,key,{now:run.startedAt,maxPages:12,includeSales:true});}
     catch { result=null; }
     if(result?.ok){
      row.complete=result.complete;
      row.count=countBuyChances(result.sales,{now:run.startedAt,markets:slot.markets,limit:slot.limit,balance:run.balance});
+    }
+    if(slot.id&&store.saveMarketObservation){
+     try {
+      const market=await marketReader(slot.collection,key,undefined,undefined,slot.backdrop,slot.model,{captureListings:true});
+      const observed=await captureMarketObservation({store,runId:run.id,slotId:slot.id,market,key,reader});
+      const floors=market.rows.filter(m=>Number.isFinite(m.floor)&&m.floor>0).map(m=>m.floor);
+      const stableHistory=result?.ok&&result.complete&&result.day?.count>=2&&result.week?.count>=8&&
+        result.day.q1>=result.week.q1*.5&&result.week.q1>=result.week.median*.5;
+      if(observed?.enabled&&observed.marketsChecked===observed.markets.length&&market.ok&&market.rows.length===5&&floors.length&&stableHistory){
+       const cap=competitivePrice({ceiling:observed.balance/(1+BUY_FEE),day:result.day.q1,week:result.week.q1,floor:Math.min(...floors)});
+       if(observed.markets.length===slot.markets.length&&observed.markets.every(market=>slot.markets.includes(market))&&observed.limit===slot.limit){
+        row.comparison=compareBids(result.sales,{now:run.startedAt,markets:observed.markets,balance:observed.balance,current:slot.limit,cap,history:result,market});
+       }
+      }
+     } catch { console.warn('Market observation unavailable'); }
     }
    }
    run.results.push(row);
@@ -121,6 +148,11 @@ export async function processBuyChances(message,{store,key,send,enqueue,readSale
    await store.saveChancesRun(run);
   }
   if(run.finishedAt){
+   if(!run.journal&&store.getMarketObservations){
+    try {run.journal=observationText(await store.getMarketObservations(Date.now()));}
+    catch {run.journal=['Журнал объявлений временно недоступен.'];}
+    await store.saveChancesRun(run);
+   }
    const parts=splitTelegramText(reportText(run));
    for(let index=run.partsSent||0;index<parts.length;index++){
     await send(parts[index]);

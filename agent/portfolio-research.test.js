@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {researchCandidates,processResearchStep} from './portfolio-research.js';
+import {researchCandidates,processResearchStep,rankResearch} from './portfolio-research.js';
+
+test('research prefers recurring in-budget matches and retains the approved ceiling separately from the live bid',()=>{
+ const make=(model,count,covered)=>({collection:'Chill Flame',model,history:{day:{count},week:{count:7*count}},opportunities:{standard:{day:0,week:covered}}});
+ const rows=[make('Loud but out of budget',20,0),make('Buyable',10,3),make('Also buyable',7,2),make('Third',6,1)];
+ assert.deepEqual(rankResearch(rows,4).map(row=>row.model),['Buyable','Also buyable','Third']);
+ const slot={_id:'1',portalsAutobuy:true,portalsAutobuyMaxPrice:14,collectionName:'Gift',modelNames:['Model'],backdropNames:['Black']};
+ const saved={subscriptionId:'1',collection:'Gift',model:'Model',backdrop:'Black',ceiling:16};
+ assert.deepEqual(researchCandidates([],50,'', [slot],[saved]),[{collection:'Gift',model:'Model',backdrop:'Black',current:14,approvedCeiling:16}]);
+ assert.equal(researchCandidates([],50,'',[slot],[{...saved,subscriptionId:'other'}])[0].approvedCeiling,14);
+});
 test('retrying a failed collection preserves coverage and verifies only newly discovered candidates',async()=>{
  const run={id:'retry',fullCatalog:true,status:'discovering',index:1,discoveryIndex:1,retryIndices:[1],retryCursor:0,balance:100,candidates:[{collection:'Kept',model:'A',backdrop:'Black'}],selected:[],qualified:[],rejected:[],coverage:[{collection:'Kept',complete:true},{collection:'Retry',complete:false}]};
  const queued=[];
