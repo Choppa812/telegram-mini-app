@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyPortfolioSlot, BASE_PORTFOLIO } from './portfolio.js';
+import { applyPortfolio, applyPortfolioSlot, BASE_PORTFOLIO } from './portfolio.js';
 
 const TEST_PLAN=[{slot:3,original:'Unused',collection:'Example Gift',model:'Example Model',ceiling:10,minWeek:8}];
 
@@ -60,6 +60,16 @@ test('pause guard blocks provider write',async()=>{
   const f=fixture();
   await assert.rejects(applyPortfolioSlot(3,'test',{...f,beforeWrite:async()=>{throw Error('AUTOMATION_PAUSED');}}),/AUTOMATION_PAUSED/);
   assert.equal(f.writes.length,0);
+});
+test('nightly portfolio skips an unavailable market and prices the next slot',async()=>{
+ const f=fixture();
+ const portfolio=[TEST_PLAN[0],{...TEST_PLAN[0],slot:4,original:'Other',collection:'Second'}];
+ const marketReader=(collection,...args)=>collection==='Example Gift'?{ok:false}:f.marketReader(collection,...args);
+ const report=await applyPortfolio('test',{...f,portfolio,marketReader,beforeWrite:async()=>{},continueOnMarketError:true});
+ assert.equal(report.checked,2);
+ assert.equal(report.changed,1);
+ assert.equal(f.writes[0].collectionName,'Second');
+ assert.match(report.details.at(-1),/слоты 3/);
 });
 
 test('requires complete exact-model sales and per-purchase balance',async()=>{

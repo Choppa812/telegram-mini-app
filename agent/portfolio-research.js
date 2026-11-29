@@ -86,7 +86,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     return researchText(previous);
    }
    const [profile,subs]=await Promise.all([accountReader('/user/me',{},key,'token'),accountReader('/user/subscriptions',{},key,'token')]);
-   if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length!==28)throw Error('ACCOUNT_READ_FAILED');
+   if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length<28)throw Error('ACCOUNT_READ_FAILED');
    const balance=Number(profile.data.tonBalance);if(!Number.isFinite(balance)||balance<=0)throw Error('INVALID_BALANCE');
    const run={id:randomUUID(),scope:'Black',fullCatalog:true,status:'discovering',startedAt:Date.now(),index:0,balance,slots:subs.data,candidates:researchCandidates([],balance,'',subs.data),selected:[],qualified:[],rejected:[],coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,...(scheduledDay?{scheduledDay}: {})};
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
@@ -100,7 +100,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     return researchText(previous);
    }
    const [profile,subs]=await Promise.all([readSatellite('/user/me',{},key,'token'),readSatellite('/user/subscriptions',{},key,'token')]);
-   if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length!==28)throw Error('ACCOUNT_READ_FAILED');
+   if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length<28)throw Error('ACCOUNT_READ_FAILED');
    const balance=Number(profile.data.tonBalance);if(!Number.isFinite(balance)||balance<=0)throw Error('INVALID_BALANCE');
    const selected=[];
    for(const s of subs.data.filter(s=>s.portalsAutobuy===true&&s.portalsAutobuyQuantity===1)){
@@ -109,7 +109,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     if(!r)throw Error('ACTIVE_ORDER_NOT_IN_RESEARCH');
     selected.push({...r,ceiling:Number(s.portalsAutobuyMaxPrice),retained:true});
    }
-   if(selected.length===28)return 'Все 28 слотов уже активны.';
+   if(selected.length>=28)return 'Активны 28 или больше ставок; свободных мест в плане нет.';
    const occupied=new Set(subs.data.filter(s=>s.modelNames?.length===1&&s.backdropNames?.length===1).map(s=>identity({collection:s.collectionName,model:s.modelNames[0],backdrop:s.backdropNames[0]})));
    const candidates=(previous?.candidates||[]).filter(r=>r.backdrop==='Black'&&!occupied.has(identity(r))).sort((a,b)=>(b.day?.count||0)-(a.day?.count||0));
    const run={id:randomUUID(),scope:'Black',status:candidates.length?'running':'discovering',startedAt:Date.now(),index:0,balance,slots:subs.data,candidates,selected,rejected:[],collectionCaps:{'Chill Flame':3},preserveExisting:true,discoveryIndex:previous?.discoveryIndex??0,discoveryTotal:previous?.discoveryTotal??132};
@@ -157,7 +157,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   }
   const catalog=await store.getCatalogRun();if(!catalog?.total)throw Error('NO_CATALOG');
   const [profile,subs]=await Promise.all([readSatellite('/user/me',{},key,'token'),readSatellite('/user/subscriptions',{},key,'token')]);
-  if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length!==28)throw Error('ACCOUNT_READ_FAILED');
+  if(!profile.ok||!subs.ok||!Array.isArray(subs.data)||subs.data.length<28)throw Error('ACCOUNT_READ_FAILED');
   const balance=Number(profile.data.tonBalance);if(!Number.isFinite(balance)||balance<=0)throw Error('INVALID_BALANCE');
   const rows=await store.getCatalogRows(catalog.total);
   const run={id:randomUUID(),scope:'Black',status:'running',startedAt:Date.now(),index:0,balance,slots:subs.data,

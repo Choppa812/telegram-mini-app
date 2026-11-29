@@ -37,7 +37,7 @@ export async function planView({store,key,page,reader=readSatellite,now=Date.now
  if(page!==undefined) return {text:researchDetails(run,page),options};
  if(!canConfirm) return {text:researchText(run),options};
  const current = await reader('/user/subscriptions',{},key,'token');
- if(!current.ok||!Array.isArray(current.data)||current.data.length!==28) {
+ if(!current.ok||!Array.isArray(current.data)||current.data.length<28) {
   return {text:'Не удалось сверить текущие слоты. Попробуйте открыть план ещё раз.',options:{}};
  }
  const rows = assignResearchSlots(run.selected,current.data);

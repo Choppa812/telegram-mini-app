@@ -65,7 +65,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(!slotsResponse.ok||!Array.isArray(slotsResponse.data)||!profileResponse.ok)throw new Error('ACCOUNT_READ_FAILED');
   if(profileResponse.data?.isAutobuyEnabled!==true)throw new Error('GLOBAL_AUTOBUY_DISABLED');
   const exactMatches=slotsResponse.data.filter(item=>item.collectionName===plan.collection&&same(item.modelNames,[plan.model])&&same(item.backdropNames,[backdrop]));
-  if(exactMatches.length>1)throw new Error('SLOT_CHANGED');
+  if(plan.subscriptionId ? exactMatches.some(s=>s._id!==plan.subscriptionId&&s.portalsAutobuy===true) : exactMatches.length>1)
+    throw new Error('SLOT_CHANGED');
   const slot=plan.subscriptionId?slotsResponse.data.find(s=>s._id===plan.subscriptionId):exactMatches[0]||slotsResponse.data[slotNumber-1];
   const planned=slot?.collectionName===plan.collection&&same(slot.modelNames,[plan.model])&&same(slot.backdropNames,[backdrop]);
   const previous=slot?.collectionName===plan.original&&(!plan.previousModel||same(slot.modelNames,[plan.previousModel]));
@@ -138,13 +139,23 @@ export async function applyPortfolioSlot(slotNumber, key, {
     daySales:history.day.count,weekSales:history.week.count,balance};
 }
 
+const isMissingMarketData = error => ['EXACT_MARKET_UNAVAILABLE','EXACT_MARKET_EMPTY','EXACT_SALES_UNAVAILABLE'].includes(error?.message);
+
 export async function applyPortfolio(key, options={}) {
   const result={checked:0,changed:0,skipped:0,details:[]};
   const portfolio=(options.portfolio||loadPortfolio()).filter(row=>(row.backdrop||'Black')==='Black');
   const selected=options.batch===undefined?portfolio:portfolio.slice(options.batch*3,options.batch*3+3);
   if(!selected.length)throw new Error('INVALID_PORTFOLIO_BATCH');
+  const deferred=[];
   for(const plan of selected){
-    const row=await applyPortfolioSlot(plan.slot,key,{...options,portfolio});
+    let row;
+    try {
+      row=await applyPortfolioSlot(plan.slot,key,{...options,portfolio});
+    } catch(error) {
+      if(!options.continueOnMarketError||!isMissingMarketData(error))throw error;
+      deferred.push(plan.slot);
+      row={changed:false,reason:error.message};
+    }
     result.checked++;
     if(row.changed)result.changed++;else result.skipped++;
     result.details.push(row.changed
@@ -153,6 +164,7 @@ export async function applyPortfolio(key, options={}) {
       : `#${row.slot} ${plan.collection} / ${plan.model}: ${row.reason}`);
     if (options.onProgress) await options.onProgress({ ...result, details:[...result.details] });
   }
+  if(deferred.length)result.details.push(`Без изменений из-за неполных рыночных данных: слоты ${deferred.join(', ')}.`);
   return result;
 }
 

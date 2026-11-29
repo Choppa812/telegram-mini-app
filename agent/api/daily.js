@@ -13,7 +13,7 @@ export function createDailyHandler({ notifyOnError = false } = {}) { return asyn
         if(canonical.status==='blocked')return {status:'blocked',checked:0,changed:0,skipped:0,
           details:['Прежний план остановлен. Новый подбор доступен через /researchstatus. Повторное применение прежнего плана заблокировано.']};
         if(canonical.status!=='completed')throw Error('INITIAL_APPLY_RUNNING');
-        return {status:'completed',...await applyPortfolio(key,{portfolio:canonical.rows,beforeWrite,onProgress})};
+        return {status:'completed',...await applyPortfolio(key,{portfolio:canonical.rows,beforeWrite,onProgress,continueOnMarketError:true})};
       }
       const existing=await applyBasePortfolio(key,{beforeWrite,onProgress});
       if(!await context.store.isPortfolioEnabled())return {status:'completed',...existing};

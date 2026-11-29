@@ -4,16 +4,26 @@ import {researchToken,confirmationText} from './research-confirmation.js';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const fits=(s,r)=>s.collectionName===r.collection&&same(s.modelNames,[r.model])&&same(s.backdropNames,[r.backdrop]);
 export function assignResearchSlots(selected,slots){
- if(selected.length!==28||slots.length!==28||new Set(slots.map(s=>s._id)).size!==28)throw Error('FULL_PLAN_REQUIRED');
+ if(selected.length!==28||slots.length<28||new Set(slots.map(s=>s._id)).size!==slots.length)throw Error('FULL_PLAN_REQUIRED');
  if(selected.some(r=>r.backdrop!=='Black'))throw Error('BLACK_ONLY_PLAN_REQUIRED');
  if(selected.filter(r=>r.collection==='Chill Flame').length>3)throw Error('COLLECTION_LIMIT');
  const used=new Set(),assigned=[];
+ const active=slots.filter(slot=>slot.portalsAutobuy===true);
+ if(active.length>selected.length)throw Error('TOO_MANY_ACTIVE_SLOTS');
+ let spare=selected.length-active.length;
  for(const row of selected){
-  const exact=slots.find(s=>!used.has(s._id)&&fits(s,row));
-  if(exact){used.add(exact._id);assigned.push({row,slot:exact});}else assigned.push({row});
+  const exact=active.find(s=>!used.has(s._id)&&fits(s,row))
+   ||(spare>0?slots.find(s=>s.portalsAutobuy!==true&&!used.has(s._id)&&fits(s,row)):null);
+  if(exact){
+   if(exact.portalsAutobuy!==true)spare--;
+   used.add(exact._id);assigned.push({row,slot:exact});
+  }else assigned.push({row});
  }
  const priority=s=>same(s.backdropNames,['Black'])?(s.portalsAutobuy===true?2:1):0;
- const free=slots.filter(s=>!used.has(s._id)).sort((a,b)=>priority(a)-priority(b));
+ const free=slots.filter(s=>!used.has(s._id)).sort((a,b)=>{
+  if(slots.length>selected.length && Boolean(a.portalsAutobuy)!==Boolean(b.portalsAutobuy))return a.portalsAutobuy?-1:1;
+  return priority(a)-priority(b);
+ });
  return assigned.map(({row,slot})=>{
   slot=slot||free.shift();
   const replaces=Object.fromEntries(['collectionName','modelNames','backdropNames','portalsAutobuy','portalsAutobuyQuantity','portalsAutobuyMaxPrice'].filter(k=>slot[k]!==undefined).map(k=>[k,slot[k]]));
