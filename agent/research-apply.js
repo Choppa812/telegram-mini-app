@@ -31,7 +31,10 @@ export function assignResearchSlots(selected,slots){
 }
 export async function startResearchApply({store,key,enqueue,confirmation,accountReader=readSatellite,now=Date.now()}){
  const lease=await store.acquireCatalogLease();if(!lease)throw Error('BUSY');
+ let bidLease;
  try{
+  bidLease=await store.acquireBidLease?.();
+  if(store.acquireBidLease&&!bidLease)throw Error('BID_UPDATE_IN_PROGRESS');
   if(await store.isPaused())return 'Автонастройка на паузе. Слоты не менялись.';
   const existing=await store.getActiveResearchPlan();
   const research=await store.getResearchRun();
@@ -72,7 +75,10 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   await store.releaseCatalogLease(lease);
   await enqueue('catalog-scan',{kind:'research-apply',run:plan.id,index:0},{idempotencyKey:'apply:'+plan.id+':0',retentionSeconds:604800});
   return `Запущено применение ${plan.rows.length} слотов. Перед каждой записью заново проверяются рынок, баланс и пауза; результат читается из API.`;
- }finally{await store.releaseCatalogLease(lease);}
+ }finally{
+  if(bidLease)await store.releaseBidLease(bidLease).catch(()=>{});
+  await store.releaseCatalogLease(lease);
+ }
 }
 export async function processResearchApply(message,{store,key,send,enqueue,apply=applyPortfolioSlot}){
  const lease=await store.acquireCatalogLease();if(!lease)throw Error('BUSY');

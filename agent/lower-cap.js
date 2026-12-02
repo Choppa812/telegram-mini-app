@@ -9,13 +9,7 @@ export async function lowerCap({store,key,collection,model,limit,reader=readSate
   if(!(limit>0)||!Number.isFinite(limit)||!key)throw Error('INVALID_CAP');
   const bidLease=await store.acquireBidLease();
   if(!bidLease)return 'Идёт пересчёт ставок. Повторите команду после его завершения.';
-  let catalogLease;
   try {
-    for(let i=0;i<20&&!catalogLease;i++){
-      catalogLease=await store.acquireCatalogLease();
-      if(!catalogLease)await new Promise(resolve=>setTimeout(resolve,300));
-    }
-    if(!catalogLease)return 'Портфель занят. Повторите команду через минуту.';
     if(await store.isPaused())return 'Автонастройка на паузе. Ставка не изменена.';
     const plan=await store.getActiveResearchPlan();
     if(plan?.status!=='completed')return 'Сначала должно завершиться применение утверждённого плана.';
@@ -57,7 +51,6 @@ export async function lowerCap({store,key,collection,model,limit,reader=readSate
       return `${confirm} Фактическую ставку подтвердить не удалось. /positions показывает текущие настройки.`;
     }
   }finally{
-    if(catalogLease)await store.releaseCatalogLease(catalogLease).catch(()=>{});
     await store.releaseBidLease(bidLease).catch(()=>{});
   }
 }

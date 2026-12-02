@@ -8,7 +8,7 @@ function fixture(working=31.84){
   const other={collection:'Snoop Dogg',model:'Other',backdrop:'Black',ceiling:25};
   let plan={status:'completed',rows:[other,{collection:'Snoop Dogg',model:'Woofee',backdrop:'Black',ceiling:31.84,subscriptionId:slot._id}]};
   const writes=[];
-  const store={acquireBidLease:async()=>1,releaseBidLease:async()=>{},acquireCatalogLease:async()=>1,releaseCatalogLease:async()=>{},
+  const store={acquireBidLease:async()=>1,releaseBidLease:async()=>{},acquireCatalogLease:async()=>assert.fail('read-only research must not block a lower cap'),
     isPaused:async()=>false,getActiveResearchPlan:async()=>plan,saveActiveResearchPlan:async value=>{plan=value;}};
   const context={store,key:'test',collection:'Snoop Dogg',model:'Woofee',limit:30.24,
     reader:async()=>({ok:true,data:[slot]}),write:async(id,body)=>{
