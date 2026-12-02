@@ -4,8 +4,11 @@ import { applyPortfolio, applyBasePortfolio } from '../portfolio.js';
 export function createDailyHandler({ notifyOnError = false } = {}) { return async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).end();
   if (!process.env.CRON_SECRET || !sameSecret(req.headers.authorization, `Bearer ${process.env.CRON_SECRET}`)) return res.status(401).end();
+  let context, lease;
   try {
-    const context=runtime();
+    context=runtime();
+    lease=await context.store.acquireBidLease();
+    if(!lease)return res.status(503).json({ok:false,status:'bid_update_in_progress'});
     const result = await dailyReport({ ...context, notifyOnError, run: process.env.GIFT_SATELLITE_API_KEY ? async ({beforeWrite,onProgress}) => {
       const key=process.env.GIFT_SATELLITE_API_KEY;
       const canonical=await context.store.getActiveResearchPlan();
@@ -25,6 +28,8 @@ export function createDailyHandler({ notifyOnError = false } = {}) { return asyn
     return res.status(result.status === 'error' ? 503 : 200).json({ ok: result.status !== 'error', status: result.status, duplicate: Boolean(result.duplicate), retryable: Boolean(result.retryable) });
   } catch {
     return res.status(503).json({ ok: false });
+  } finally {
+    if(lease)await context.store.releaseBidLease(lease).catch(()=>{});
   }
 }; }
 export default createDailyHandler();

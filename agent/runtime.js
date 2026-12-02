@@ -25,7 +25,13 @@ export function runtime(env = process.env, fetcher = fetch) {
   const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
   const tradesKey = prefix+'trades';
   const tradeLease = prefix+'trade-scan-lease';
+  const bidLease = prefix+'bid-write-lease';
   const store = {
+    acquireBidLease: async () => {
+      const token=randomUUID();
+      return await redis('SET',bidLease,token,'NX','EX','310') ? token : null;
+    },
+    releaseBidLease: token => redis('EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0",1,bidLease,token),
     getTrades: async () => (await redis('HVALS',tradesKey)).map(decode),
     getTrade: async id => decode(await redis('HGET',tradesKey,id)),
     addTrade: row => redis('HSETNX',tradesKey,row.id,JSON.stringify(row)),
