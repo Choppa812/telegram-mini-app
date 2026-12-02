@@ -25,7 +25,7 @@ export function createSetupHandler(env = process.env, fetcher = fetch) {
       // Protect against accidentally configuring another existing bot's token.
       if (me.username?.toLowerCase() !== 'giftpricecontrol812_bot') return res.status(409).json({ ok: false, reason: 'wrong_bot' });
       const url = `https://${publicHost}/api/telegram`;
-      await call('setWebhook', { url, secret_token: env.TELEGRAM_WEBHOOK_SECRET, allowed_updates: ['message'] });
+      await call('setWebhook', { url, secret_token: env.TELEGRAM_WEBHOOK_SECRET, allowed_updates: ['message','callback_query'] });
       await call('setMyCommands', { commands: [{ command: 'status', description: 'Состояние автонастройки' }, { command: 'report', description: 'Последний отчёт' }, { command: 'pause', description: 'Остановить изменение лимитов' }, { command: 'resume', description: 'Возобновить ежедневную настройку' }] });
       const info = await call('getWebhookInfo');
       if (info.url !== url) throw new Error('WEBHOOK_VERIFICATION_FAILED');

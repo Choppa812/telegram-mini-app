@@ -1,6 +1,14 @@
 {
   "crons": [
     {
+      "path": "/api/purchases",
+      "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/purchases-evening",
+      "schedule": "0 18 * * *"
+    },
+    {
       "path": "/api/research-daily",
       "schedule": "0 16 * * *"
     },
@@ -22,6 +30,12 @@
     }
   ],
   "functions": {
+    "api/purchases.js": {
+      "maxDuration": 300
+    },
+    "api/purchases-evening.js": {
+      "maxDuration": 300
+    },
     "api/research-daily.js": {
       "maxDuration": 300
     },

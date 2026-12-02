@@ -23,7 +23,24 @@ export function runtime(env = process.env, fetcher = fetch) {
   };
   const prefix = `satellite-control:${env.CONTROL_OWNER_ID}:`;
   const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
+  const tradesKey = prefix+'trades';
+  const tradeLease = prefix+'trade-scan-lease';
   const store = {
+    getTrades: async () => (await redis('HVALS',tradesKey)).map(decode),
+    getTrade: async id => decode(await redis('HGET',tradesKey,id)),
+    addTrade: row => redis('HSETNX',tradesKey,row.id,JSON.stringify(row)),
+    updateTrade: (id,version,change) => redis('EVAL',
+      "local raw=redis.call('HGET',KEYS[1],ARGV[1]); if not raw then return 0 end; local row=cjson.decode(raw); if (row.version or 0)~=tonumber(ARGV[2]) then return 0 end; for k,v in pairs(cjson.decode(ARGV[3])) do row[k]=v end; row.version=tonumber(ARGV[2])+1; redis.call('HSET',KEYS[1],ARGV[1],cjson.encode(row)); return 1",
+      1,tradesKey,id,version,JSON.stringify(change)),
+    getPurchaseCursor: async () => decode(await redis('GET',prefix+'purchases-cursor')),
+    savePurchaseCursor: value => redis('SET',prefix+'purchases-cursor',JSON.stringify(value)),
+    purchaseNotified: id => redis('SISMEMBER',prefix+'purchases-notified',id),
+    markPurchaseNotified: id => redis('SADD',prefix+'purchases-notified',id),
+    acquireTradeScan: async () => {
+      const token=randomUUID();
+      return await redis('SET',tradeLease,token,'NX','EX','310') ? token : null;
+    },
+    releaseTradeScan: token => redis('EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0",1,tradeLease,token),
     getActiveResearchPlan: async () => decode(await redis('GET',prefix+'active-research-plan')),
     saveActiveResearchPlan: row => redis('SET',prefix+'active-research-plan',JSON.stringify(row)),
     getResearchRun: async () => decode(await redis('GET',prefix+'research-run')),
@@ -85,9 +102,14 @@ export function runtime(env = process.env, fetcher = fetch) {
     finishDay: day => redis('SET', `${prefix}done:${day}`, '1', 'EX', '259200'),
     releaseDay: (day, lease) => redis('EVAL', "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0", 1, `${prefix}lease:${day}`, lease),
   };
-  const send = async (text,options={}) => {
-    const response = await fetcher(`https://api.telegram.org/bot${env.CONTROL_BOT_TOKEN}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: env.CONTROL_OWNER_ID, text, reply_markup: options.reply_markup || menuKeyboard() }), signal: AbortSignal.timeout(10000) });
-    if (!response.ok || !(await response.json()).ok) throw new Error('REPORT_DELIVERY_FAILED');
+  const telegram = async (method,payload={}) => {
+    const response = await fetcher(`https://api.telegram.org/bot${env.CONTROL_BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new Error('TELEGRAM_REQUEST_FAILED');
+    const data=await response.json();
+    if(!data.ok)throw new Error('TELEGRAM_REQUEST_FAILED');
+    return data.result;
   };
-  return { ownerId: env.CONTROL_OWNER_ID, store, send };
+  const send = (text,options={}) => telegram('sendMessage',{chat_id:env.CONTROL_OWNER_ID,text,
+    reply_markup:options.reply_markup||menuKeyboard()});
+  return { ownerId: env.CONTROL_OWNER_ID, store, send, telegram };
 }
