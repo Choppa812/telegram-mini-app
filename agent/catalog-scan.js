@@ -6,6 +6,11 @@ const summary=rows=>{
   return {count:rows.length,q1:prices.length?prices[Math.floor((prices.length-1)*.25)]:null,
     median:prices.length?prices[Math.floor((prices.length-1)*.5)]:null};
 };
+function combinationSummary(items){
+  const prices=items.map(row=>Number(row.normalizedPrice)).filter(Number.isFinite).sort((a,b)=>a-b);
+  return {low:prices[Math.floor((prices.length-1)*.1)],
+    latest:Math.max(...items.map(row=>Date.parse(row.soldAt)))};
+}
 
 // Read-only inventory and sales discovery. A scan is not a trading plan.
 export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>setTimeout(r,ms)),
@@ -54,7 +59,7 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
       for(const sale of sales){const k=JSON.stringify([sale.modelName,sale.backdropName]);
         if(!groups.has(k))groups.set(k,[]);groups.get(k).push(sale);}
       row.combinations=[...groups].map(([k,items])=>({model:JSON.parse(k)[0],backdrop:JSON.parse(k)[1],
-        week:summary(items),day:summary(items.filter(s=>Date.parse(s.soldAt)>=now-86400000))}));
+        week:summary(items),day:summary(items.filter(s=>Date.parse(s.soldAt)>=now-86400000)),discovery:combinationSummary(items)}));
       row.observedSales=sales.length;
       if(!row.complete)row.error='PAGE_LIMIT_REACHED';
     }catch(error){row.complete=false;row.error=/^(READ_HTTP_\d{3}|INVALID_ATTRIBUTES|INVALID_HISTORY|UNSORTED_HISTORY|MISSING_SALE_ID)$/.test(error.message)?error.message:'READ_FAILED';}

@@ -38,7 +38,7 @@ test('new inventory size restarts an older scan toward all slots, including empt
  assert.equal(f.run.slotTarget,32);
  assert.match(researchText(f.run),/32 слотов/);
 });
-test('market policy changes keep collection discovery progress and discard old valuation checkpoints',async()=>{
+test('a wider discovery policy rescans collections screened under the older policy',async()=>{
  const f=fixture();
  await startResearch(f.deps);
  const prior=f.run.id;
@@ -46,9 +46,9 @@ test('market policy changes keep collection discovery progress and discard old v
   coverage:[{collection:'Gift',complete:true}],candidates:[{collection:'Gift',model:'Model',backdrop:'Black'}]});
  await startResearch(f.deps);
  assert.notEqual(f.run.id,prior);
- assert.equal(f.run.coverage.length,1);
- assert.equal(f.run.candidates[0].model,'Model');
- assert.equal(f.queued.at(-1).discoveryIndex,42);
+ assert.equal(f.run.coverage.length,0);
+ assert.equal(f.run.candidates.length,0);
+ assert.equal(f.queued.at(-1).discoveryIndex,0);
  assert.equal(f.run.index,0);
 });
 test('completed daily scan is not restarted, but the following day gets a new run',async()=>{

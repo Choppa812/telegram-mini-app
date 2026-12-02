@@ -17,7 +17,7 @@ export function weeklySales(sales, now) {
     const id = row._id || (row.slug && JSON.stringify([market, row.slug, time, price]));
     if (id && seen.has(id)) return [];
     if (id) seen.add(id);
-    return [{market, price, time}];
+    return [{market, price, time, ...(row.slug ? {slug:row.slug} : {})}];
   });
 }
 

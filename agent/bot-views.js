@@ -2,7 +2,7 @@ import { readSatellite } from './satellite.js';
 import { readPositions } from './planning.js';
 import { assignResearchSlots } from './research-apply.js';
 import { confirmationKeyboard, confirmationText, sameResearchSlots, slotTarget } from './research-confirmation.js';
-import { researchText, researchDetails } from './portfolio-research.js';
+import { evidenceLabel, researchText, researchDetails } from './portfolio-research.js';
 
 const money = value => value != null && Number.isFinite(Number(value))
  ? `${Number(value).toFixed(2)} TON` : '—';
@@ -42,12 +42,14 @@ export async function planView({store,key,page,reader=readSatellite,now=Date.now
  }
  if(!sameResearchSlots(run,current.data))return {text:'Состав слотов изменился. Нажмите «Запустить анализ», чтобы подобрать подарки на все текущие слоты.',options:{}};
  const rows = assignResearchSlots(run.selected,current.data);
+ const selectedByGift = new Map(run.selected.map(row=>[JSON.stringify([row.collection,row.model,row.backdrop]),row]));
  const lines = rows.map(row=>{
   const slot = current.data[row.slot-1];
   const before = slot.collectionName ? `${slot.collectionName} / ${slot.modelNames?.join(', ')||'любая модель'} / ${slot.backdropNames?.join(', ')||'любой фон'}` : 'пустой слот';
   const after = `${row.collection} / ${row.model} / ${row.backdrop}`;
   const previous = slot.portalsAutobuy ? money(slot.portalsAutobuyMaxPrice) : 'выкл.';
-  return `${row.slot}. ${before===after?after:`${before} → ${after}`}. ${previous} → потолок ${money(row.ceiling)}.`;
+  const evidence = selectedByGift.get(JSON.stringify([row.collection,row.model,row.backdrop]))?.evidence;
+  return `${row.slot}. ${before===after?after:`${before} → ${after}`}. ${previous} → потолок ${money(row.ceiling)}${evidence?` · ${evidenceLabel(evidence.tier)}`:''}.`;
  });
  const date = dateText(run.finishedAt);
  return {text:[`План Black на ${rows.length} слотов. Анализ завершён ${date}.`,...lines,confirmationText(run,now)].join('\n'),options};
