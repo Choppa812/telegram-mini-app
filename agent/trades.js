@@ -41,17 +41,27 @@ export async function estimateResale(trade,key,{now=Date.now(),readSales=readVar
   if (!trade.collection||!trade.model||!trade.backdrop||isRetiredMarket(trade.market)) return null;
   const history=await readSales(trade.collection,trade.model,trade.backdrop,key,{now,maxPages:12});
   if (!history.ok||!history.complete) return null;
-  const prices = weeklySales(history.sales,now).filter(s=>marketName(String(s.market).toLowerCase())===trade.market)
-    .map(s=>s.price).sort((a,b)=>a-b);
-  const middle=prices[Math.floor((prices.length-1)/2)];
-  const comparable=prices.filter(price=>price>=middle*.5);
-  if (comparable.length<3) return null;
+  const byMarket=new Map();
+  for(const sale of weeklySales(history.sales,now)){
+    const venue=marketName(String(sale.market).toLowerCase());
+    if(isRetiredMarket(venue))continue;
+    if(!byMarket.has(venue))byMarket.set(venue,[]);
+    byMarket.get(venue).push(sale.price);
+  }
+  if(![...byMarket.values()].some(prices=>prices.length>=3))return null;
   const market=await readMarket(trade.collection,key,undefined,undefined,trade.backdrop,trade.model);
-  const floor=market.rows?.find(row=>!row.error&&marketName(row.market)===trade.market)?.floor;
-  if (!(floor>0)) return null;
-  const nearby=comparable[Math.floor((comparable.length-1)/4)];
-  const estimate=Math.floor((Math.min(nearby,floor-.01)+1e-9)*100)/100;
-  return estimate>0 ? {price:nano(estimate),market:trade.market,count:comparable.length} : null;
+  const candidates=(market.rows??[]).flatMap(row=>{
+    if(row.error||!(row.floor>0))return [];
+    const venue=marketName(row.market);
+    const prices=byMarket.get(venue)?.sort((a,b)=>a-b)??[];
+    const middle=prices[Math.floor((prices.length-1)/2)];
+    const comparable=prices.filter(price=>price>=middle*.5);
+    if(comparable.length<3)return [];
+    const nearby=comparable[Math.floor((comparable.length-1)/4)];
+    const estimate=Math.floor((Math.min(nearby,row.floor-.01)+1e-9)*100)/100;
+    return estimate>0?[{price:nano(estimate),market:venue,count:comparable.length}]:[];
+  });
+  return candidates.find(row=>row.market===trade.market)??candidates.sort((a,b)=>b.count-a.count)[0]??null;
 }
 
 async function purchaseCard(trade,{send,key,estimate=estimateResale},header='Покупка подтверждена') {
@@ -59,8 +69,8 @@ async function purchaseCard(trade,{send,key,estimate=estimateResale},header='П�
   const lines=[header,`${trade.slug} · ${[trade.model,trade.backdrop,trade.market].filter(Boolean).join(' / ')}`,
     `Цена покупки ${money(trade.price)}${trade.fee===null?'':`, комиссия ${money(trade.fee)}`}.`,
     trade.cost===null?'Себестоимость требует уточнения по комиссии.':`Себестоимость ${money(trade.cost)}${trade.cashback>0?` с учётом кэшбэка ${money(trade.cashback)}`:''}.`,
-    recommendation?`Ориентир для выставления на ${recommendation.market} — ${money(recommendation.price)} до комиссии продажи. Учтено сделок за 7 дней: ${recommendation.count}.`:
-      'Для оценки цены пока недостаточно подтверждённых сделок или предложений на площадке покупки.',
+    recommendation?`Ориентир для выставления на ${recommendation.market} — ${money(recommendation.price)} до комиссии продажи. Учтено сделок за 7 дней: ${recommendation.count}.${recommendation.market===trade.market?'':' Для этой площадки проверьте доступность и стоимость перевода.'}`:
+      'Для оценки цены пока недостаточно подтверждённых сделок и текущих предложений по точному сочетанию.',
     trade.supplierSale?'В истории Gift Satellite есть цена продажи. Отметьте подтверждённое зачисление в журнале.':null,
     trade.listedAt?'Отмечен как выставленный.':null];
   const buttons = [{text:'Продан',callback_data:`trade:s:${trade.id}`}];
@@ -116,7 +126,8 @@ export async function syncPurchases({store,key,send,telegram,reader=readSatellit
       const closed=trades.filter(row=>row.soldAt);
       const known=closed.filter(row=>row.profit!==null);
       const total=known.reduce((sum,row)=>sum+row.profit,0);
-      await send(`Журнал сделок\nОткрыто ${open.length}. Отмечено продаж ${closed.length}. ${known.length?`Чистый результат по ${known.length} продажам — ${money(total)}.`:'Для расчёта результата нужны данные о продажах.'}`);
+      const recent=closed.sort((a,b)=>b.soldAt-a.soldAt).slice(0,3).map(row=>`${row.slug} · ${row.profit===null?'нужна комиссия покупки':money(row.profit)}`);
+      await send([`Журнал сделок\nОткрыто ${open.length}. Отмечено продаж ${closed.length}. ${known.length?`Чистый результат по ${known.length} продажам — ${money(total)}.`:'Для расчёта результата нужны данные о продажах.'}`,...recent].join('\n'));
       for(const trade of open.filter(row=>!sent.has(row.id)).reverse().slice(0,3))await purchaseCard(trade,{send,key,estimate},'Открытая сделка');
       if(open.length-sent.size>3)await send('Показаны 3 последние открытые сделки. Кнопки в прежних уведомлениях действуют для каждой покупки.');
     }

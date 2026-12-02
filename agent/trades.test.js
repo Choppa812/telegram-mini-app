@@ -59,4 +59,7 @@ test('resale advice compares same-market confirmed sales with the current exact 
   const result=await estimateResale(trade,'test',{now,readSales:async()=>({ok:true,complete:true,sales}),
     readMarket:async()=>({rows:[{market:'portals',floor:11.5},{market:'mrkt',floor:6}]})});
   assert.deepEqual(result,{price:11_490_000_000,market:'portals',count:3});
+  const fallback=await estimateResale({...trade,market:'mrkt'},'test',{now,readSales:async()=>({ok:true,complete:true,sales}),
+    readMarket:async()=>({rows:[{market:'portals',floor:11.5},{market:'mrkt',floor:6}]})});
+  assert.deepEqual(fallback,{price:11_490_000_000,market:'portals',count:3});
 });
