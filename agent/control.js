@@ -13,7 +13,7 @@ function safeFailureCode(error) {
 
 export function reportText(report) {
   if (!report) return 'Отчётов пока нет.';
-  const states = { paused: 'Автонастройка на паузе', disconnected: 'API Gift Satellite ещё не подключён', blocked: 'Настройка цен заблокирована', completed: 'Настройка завершена', error: 'Проверка не завершена' };
+  const states = { in_progress:'Проверка слотов продолжается', paused: 'Автонастройка на паузе', disconnected: 'API Gift Satellite ещё не подключён', blocked: 'Настройка цен заблокирована', completed: 'Настройка завершена', error: 'Проверка не завершена' };
   return [
     `Gift Satellite — ежедневный отчёт\n${report.date}`,
     states[report.status] || 'Неизвестный результат',
@@ -231,7 +231,7 @@ export async function handleCommand(update, { ownerId, store, send, checkApi, ma
 }
 
 // Every provider write must call the pause guard immediately beforehand.
-export async function dailyReport({ store, send, run, now = new Date(), notifyOnError = true }) {
+export async function dailyReport({ store, send, run, now = new Date(), notifyOnError = true, cumulative = false }) {
   // Paused cron invocations are silent and do not consume the day's run.
   if (await store.isPaused()) return { status: 'paused', silent: true };
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
@@ -245,7 +245,7 @@ export async function dailyReport({ store, send, run, now = new Date(), notifyOn
       await store.finishDay(day);
       return cached;
     }
-    const previous = await store.getReport();
+    const previous = cumulative ? null : await store.getReport();
     const previousChanges = previous?.status === 'error' && Number.isFinite(Date.parse(previous.date)) && new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(previous.date))===day ? (previous.changed || 0) : 0;
     const previousDetails = previousChanges ? (previous.details || []) : [];
     const report = { date: now.toISOString(), status: 'disconnected' };
@@ -262,6 +262,12 @@ export async function dailyReport({ store, send, run, now = new Date(), notifyOn
           if (Array.isArray(progress?.details)) report.details = [...previousDetails,...progress.details].slice(-10).map(String);
         };
         const result = await run({ beforeWrite, onProgress });
+        if(result.status==='in_progress'){
+          onProgress(result);
+          report.status='in_progress';
+          await store.saveReport(report);
+          return report;
+        }
         for (const key of ['checked', 'changed', 'skipped']) {
           if (!Number.isSafeInteger(result?.[key]) || result[key] < 0) throw new Error('INVALID_REPORT');
           report[key] = key === 'changed' ? previousChanges + result[key] : result[key];

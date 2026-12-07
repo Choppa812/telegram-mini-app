@@ -95,6 +95,8 @@ export function runtime(env = process.env, fetcher = fetch) {
     releaseFullPortfolio: lease => redis('EVAL', "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0", 1, `${prefix}full-portfolio-lease`, lease),
     command: async (id, paused) => redis('EVAL', "local old=redis.call('GET',KEYS[1]); if old and tonumber(old)>=tonumber(ARGV[1]) then return 0 end; redis.call('SET',KEYS[1],ARGV[1]); redis.call('SET',KEYS[2],ARGV[2]); return 1", 2, `${prefix}update`, `${prefix}paused`, String(id), paused ? '1' : '0'),
     getReport: async () => decode(await redis('GET', `${prefix}report`)),
+    getDailySlots: async day => decode(await redis('GET',prefix+'daily-slots:'+day)),
+    saveDailySlots: (day,state) => redis('SET',prefix+'daily-slots:'+day,JSON.stringify(state),'EX','259200'),
     getLastSuccessfulReport: async () => decode(await redis('GET', `${prefix}last-successful-report`)),
     saveLastSuccessfulReport: report => redis('SET', `${prefix}last-successful-report`, JSON.stringify({date:report.date})),
     saveReport: report => redis('SET', `${prefix}report`, JSON.stringify(report)),

@@ -24,6 +24,7 @@ export async function dashboard({store,key}) {
   positions.ok ? `Глобальная автопокупка Gift Satellite ${positions.autobuyEnabled===true?'включена':positions.autobuyEnabled===false?'выключена':'не определена'}.` : null,
   successful?.date ? `Последний успешный пересчёт: ${dateText(successful.date)}.` : 'Данных о последнем успешном пересчёте нет.',
   report?.status==='error' ? `Последний сбой пересчёта: ${report.reason||'причина неизвестна'}.` : null,
+  report?.status==='in_progress' ? `Идёт вечерняя проверка. Обработано слотов: ${report.checked}.` : null,
   plan?.status==='blocked' ? `Применение остановлено на слоте №${plan.failedSlot??'?'}. Проверьте новый план.` : null,
   `Анализ Black. ${research}`,
  ].filter(Boolean).join('\n');

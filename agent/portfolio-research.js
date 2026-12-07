@@ -321,7 +321,9 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    run.progressAt=Date.now();
    await store.saveResearchRun(run);
    if(!run.scheduledDay&&(run.status!=='running'||run.index%10===0))try{
-    const parts=splitTelegramText(researchText(run));
+    const parts=run.status==='running'
+     ? [`Проверено сочетаний: ${run.index}/${run.candidates.length}. Подобрано для слотов: ${run.selected.length}/${slotTarget(run)}. Итоговый список придёт после завершения.`]
+     : splitTelegramText(researchText(run));
     for(const [index,part] of parts.entries()){
      await send(part,index===parts.length-1&&run.status==='completed'?{reply_markup:confirmationKeyboard(run)}:{});
     }
@@ -362,7 +364,7 @@ export function splitTelegramText(text) {
 export function researchText(run){
  if(!run)return 'Подбор портфеля ещё не запущен.';
  const trials=['completed','insufficient'].includes(run.status)?trialCandidates(run.revisedAt?run.selected:run.qualified||run.selected):[];
- const lines=[`Подбор на ${slotTarget(run)} слотов, фон Black: ${run.status}; проверено ${run.index}/${run.candidates.length}; подтверждено ${run.selected.length}/${slotTarget(run)}.`,
+ const lines=[`Подбор на ${slotTarget(run)} слотов, фон Black: ${run.status}; проверено ${run.index}/${run.candidates.length}; подобрано ${run.selected.length}/${slotTarget(run)}.`,
   ...(run.fullCatalog?[`Новый обход всех коллекций: ${run.coverage.length}/${run.discoveryTotal??'?'}; полная история у ${run.coverage.filter(r=>r.complete).length}, неполная у ${run.coverage.filter(r=>!r.complete).length}.`,
    `Данные с ${new Date(run.startedAt).toISOString()}${run.finishedAt?' по '+new Date(run.finishedAt).toISOString():''}; баланс при запуске ${run.balance.toFixed(2)} TON.`,
    ...(run.valuationVersion>=3?['Приоритет — сделки в пределах лимита в разные дни и сопоставимые продажи на той же площадке.']:
@@ -379,7 +381,7 @@ export function researchText(run){
   ...(run.selected.some(r=>r.evidence)?[
    `Состав: приоритет ${run.selected.filter(r=>r.evidence?.tier===2).length}, ограниченные данные ${run.selected.filter(r=>r.evidence?.tier===1).length}, резерв ${run.selected.filter(r=>r.evidence?.tier===0).length}.`,
    'Для резерва не подтверждён полный сценарий покупки и перепродажи по рассчитанной цене.']:[]),
-  ...run.selected.map((r,i)=>`${i+1}. ${r.collection} / ${r.model} / ${r.backdrop}: до ${r.ceiling.toFixed(2)} TON; ${r.history.day.count}/${r.history.week.count} продаж${r.evidence?`; ${evidenceLabel(r.evidence.tier)}, ${r.evidence.week} подходящих за 7 дн.`:r.opportunities?`, в пределах лимита ${r.opportunities.standard.day}/${r.opportunities.standard.week}`:''}.`),
+  ...run.selected.map((r,i)=>`${i+1}. ${r.collection} / ${r.model} / ${r.backdrop}: до ${r.ceiling.toFixed(2)} TON; ${r.history.day.count}/${r.history.week.count} продаж${r.evidence?`; ${evidenceLabel(r.evidence.tier)}, подходящих сделок за неделю: ${r.evidence.week}`:r.opportunities?`, в пределах лимита ${r.opportunities.standard.day}/${r.opportunities.standard.week}`:''}.`),
   ...(trials.length?['Отдельные ставки для обсуждения. Узкий разброс цен по нескольким площадкам, расчёт до расходов на перевод.',
    ...trials.map(row=>{const {trial,standard,current}=row.opportunities; return `${row.collection} / ${row.model} / Black: ${trial.price.toFixed(2)} TON, +${trial.week-Math.max(standard.week,current.week)} исторических сделок за неделю, запас ${trial.net.toFixed(2)} TON.`;}),
    'Эти ставки требуют отдельного согласования.']:[]),

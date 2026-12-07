@@ -1,11 +1,26 @@
 import { processResearchApply } from '../research-apply.js';
 import { processBuyChances } from '../buy-chances.js';
+import { checkDailySlots } from '../daily-slots.js';
+import { dailyResearch } from '../daily-research.js';
 import { processResearchStep } from '../portfolio-research.js';
 import { QueueClient,send as enqueue } from '@vercel/queue';
 import { runtime } from '../runtime.js';
 import { processCatalogStep } from '../catalog-step.js';
 const queue=new QueueClient();
 export default queue.handleNodeCallback(async message=>{
+ if(message.kind==='after-daily-research'){
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  if(day===message.day)await dailyResearch({...runtime(),enqueue,key:process.env.GIFT_SATELLITE_API_KEY});
+  return;
+ }
+ if(message.kind==='daily-slots'){
+  const result=await checkDailySlots({message,...runtime(),enqueue,key:process.env.GIFT_SATELLITE_API_KEY,notifyOnError:message.notifyOnError});
+  if((result.status==='completed'||result.duplicate)&&new Date().getUTCHours()>=16){
+   await enqueue('catalog-scan',{kind:'after-daily-research',day:message.day},{idempotencyKey:'after-daily:'+message.day,retentionSeconds:86400});
+  }
+  if(result.retryable && !message.notifyOnError)throw Error('DAILY_CHECK_RETRY');
+  return;
+ }
  if(message.kind==='buy-chances'){
   await processBuyChances(message,{...runtime(),enqueue,key:process.env.GIFT_SATELLITE_API_KEY});
   return;

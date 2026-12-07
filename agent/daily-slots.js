@@ -1,0 +1,69 @@
+import {applyPortfolio, BASE_PORTFOLIO, loadPortfolio} from './portfolio.js';
+import {dailyReport} from './control.js';
+import {createHash} from 'node:crypto';
+
+const dayOf = date => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
+
+export async function checkDailySlots({message,store,send,enqueue,key,notifyOnError=false,now=new Date(),apply=applyPortfolio}) {
+  const day=dayOf(now);
+  if(message && message.day!==day)return {status:'expired'};
+  if(await store.isPaused())return {status:'paused'};
+  const lease=await store.acquireBidLease();
+  if(!lease)throw Error('BID_UPDATE_IN_PROGRESS');
+  let next;
+  try {
+    const result=await dailyReport({store,send,now,notifyOnError,cumulative:true,run:key?async({beforeWrite,onProgress})=>{
+      const plan=await store.getActiveResearchPlan();
+      if(plan?.status==='blocked')return {status:'blocked',checked:0,changed:0,skipped:0,details:['Прежний план остановлен. /researchstatus — новый подбор.']};
+      if(plan && plan.status!=='completed')throw Error('INITIAL_APPLY_RUNNING');
+      const rows=(plan?.rows ?? [...BASE_PORTFOLIO,...(await store.isPortfolioEnabled()?loadPortfolio():[])]).filter(row=>(row.backdrop||'Black')==='Black');
+      if(!rows.length)throw Error('INVALID_PRIVATE_PORTFOLIO_PLAN');
+      const inventory=createHash('sha256').update(JSON.stringify([plan?.id,rows.map(r=>[r.slot,r.subscriptionId,r.collection,r.model])])).digest('hex');
+      let state=await store.getDailySlots(day);
+      if(!state || state.inventory!==inventory){
+        state={inventory,index:0,checked:0,changed:0,skipped:0,details:[]};
+        await store.saveDailySlots(day,state);
+      }
+      onProgress(state);
+      if(state.index<rows.length && message?.inventory===inventory && message.index===state.index){
+        const row=rows[state.index];
+        const uncertain=Boolean(state.pendingWrite);
+        let step;
+        if(uncertain)step={checked:1,changed:0,skipped:1,details:[`#${row.slot} — предыдущая запись не подтверждена. Проверьте /positions.`]};
+        else {
+          const deadline=AbortSignal.timeout(140000);
+          const fetcher=(url,options={})=>fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,deadline]):deadline});
+          try {
+            step=await apply(key,{portfolio:[row],fetcher,continueOnMarketError:true,beforeWrite:async()=>{
+              deadline.throwIfAborted();
+              await beforeWrite();
+              state.pendingWrite=true;
+              await store.saveDailySlots(day,state);
+              await beforeWrite();
+            }});
+          } catch(error) {
+            if(!deadline.aborted||state.pendingWrite)throw error;
+            step={checked:1,changed:0,skipped:1,details:[`#${row.slot} — площадка не ответила вовремя.`]};
+          }
+        }
+        state={...state,index:state.index+1,pendingWrite:false,checked:state.checked+step.checked,
+          changed:state.changed+step.changed,skipped:state.skipped+step.skipped,
+          details:[...state.details,...step.details],uncertain:[...(state.uncertain||[]),...(uncertain?[row.slot]:[])]};
+        await store.saveDailySlots(day,state);
+        onProgress(state);
+      }
+      if(state.index===rows.length){
+        const details=state.details.slice(-9);
+        if(state.uncertain?.length)details.push('Проверьте неподтверждённые записи в /positions: '+state.uncertain.join(', '));
+        return {...state,details};
+      }
+      next={kind:'daily-slots',day,inventory,index:state.index,notifyOnError};
+      return {status:'in_progress',checked:state.checked,changed:state.changed,skipped:state.skipped,details:state.details.slice(-10)};
+    }:undefined});
+    if(result.duplicate && !await store.getDayReport(day))throw Error('DAILY_CHECK_BUSY');
+    return result;
+  } finally {
+    await store.releaseBidLease(lease);
+    if(next)await enqueue('catalog-scan',next,{idempotencyKey:`daily:${day}:${next.inventory}:${next.index}:${Number(notifyOnError)}`,retentionSeconds:86400});
+  }
+}
