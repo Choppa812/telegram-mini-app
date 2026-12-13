@@ -21,7 +21,9 @@ export function confirmationText(run,now=Date.now()){
  if(!run||run.status!=='completed'||run.selected?.length!==slotTarget(run))return 'Подбор ещё не готов: /researchstatus — состояние.';
  if(!Number.isFinite(run.finishedAt)||now-run.finishedAt>86400000||run.finishedAt>now)return 'Подбор устарел. Дождитесь нового ежедневного анализа. Слоты не менялись.';
  const reserves=run.selected.filter(row=>row.evidence?.tier===0).length;
- const reserveNote=reserves?`В план входят ${reserves} резервных позиций. Для них не подтверждён сценарий покупки и перепродажи на одной площадке по расчётной ставке.\n`:'';
+ const reserveNote=reserves===run.selected.length&&reserves>0?
+  `Все позиции в резерве (${reserves} из ${reserves}). За неделю ни у одной модели не подтвердились и покупка по ставке, и подходящие продажи на той же площадке. Подтверждение разрешит автопокупку и для этих позиций.\n`:
+  reserves?`В плане резервных позиций ${reserves}. Для них не подтверждена покупка и перепродажа на одной площадке по расчётной ставке.\n`:'';
  return `Проверить основания: /researchdetails 0–${researchPageCount(run)-1}.\n${reserveNote}Подтвердить этот план и выставить автобай:\n/confirmplan ${researchToken(run)}\nПеред применением рынок и баланс проверяются заново. Цены могут быть ниже указанных потолков; слабые сочетания не включаются.`;
 }
 export function confirmationKeyboard(run){

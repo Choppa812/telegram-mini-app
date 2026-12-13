@@ -1,6 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {assignResearchSlots,processResearchApply} from './research-apply.js';
+test('one temporary market failure can retry reads only, then stores an actionable reason',async()=>{
+ const plan={id:'r',status:'applying',index:0,rows:[{slot:13}],results:[]},queued=[],reports=[];
+ const deps={store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getActiveResearchPlan:async()=>plan,isPaused:async()=>false,saveActiveResearchPlan:async()=>{}},
+  enqueue:async(_,message)=>queued.push(message),send:async text=>reports.push(text),
+  apply:async()=>{assert.equal(plan.inFlight,undefined);throw Error('EXACT_MARKET_UNAVAILABLE');}};
+ await processResearchApply({run:'r',index:0},deps);
+ assert.equal(plan.status,'applying');assert.equal(queued.length,1);assert.equal(reports.length,0);
+ await processResearchApply(queued[0],deps);
+ assert.equal(plan.status,'blocked');assert.equal(plan.failureCode,'EXACT_MARKET_UNAVAILABLE');
+ assert.equal(queued.length,1);assert.match(reports[0],/№13.*нет полных данных площадок.*До записи/);
+});
+test('after the write boundary even a read-like error blocks retries and removes provider details',async()=>{
+ const plan={id:'r',status:'applying',index:0,rows:[{slot:13}],results:[]},reports=[];
+ let marked=false;
+ const deps={store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getActiveResearchPlan:async()=>plan,isPaused:async()=>false,
+  saveActiveResearchPlan:async row=>{if(row.status==='applying'&&row.inFlight===0)marked=true;}},
+  enqueue:async()=>assert.fail('write retry'),send:async text=>reports.push(text),
+  apply:async(slot,key,{beforeWrite})=>{await beforeWrite();assert.ok(marked);throw Error('UPDATE_429_private_response');}};
+ await processResearchApply({run:'r',index:0},deps);
+ assert.equal(plan.status,'blocked');assert.equal(plan.failureStage,'write');
+ assert.equal(plan.failureCode,'UPDATE_429');assert.match(reports[0],/ответ API 429/);
+ assert.doesNotMatch(JSON.stringify({reports,plan}),/private_response/);
+});
 test('full assignments preserve exact matches, bind stable subscription IDs and capture replacement states',()=>{
  const selected=Array.from({length:28},(_,i)=>({collection:'Gift '+i,model:'Model',backdrop:'Black',ceiling:10}));
  const slots=Array.from({length:28},(_,i)=>({_id:String(i),collectionName:'Old '+i,modelNames:['Old model'],backdropNames:['Black'],portalsAutobuy:i===0,portalsAutobuyQuantity:i===0?1:0,portalsAutobuyMaxPrice:12}));

@@ -60,7 +60,7 @@ export async function handleCommand(update, { ownerId, store, send, checkApi, ma
     return true;
   }
   if(command==='/applystatus'){
- try{await send(await applyStatus()||'Применение полного плана ещё не запускалось.');}catch{await send('Не удалось проверить фактическое состояние через API. Слоты не менялись.');}
+ try{for(const part of splitTelegramText(await applyStatus()||'Применение полного плана ещё не запускалось.'))await send(part);}catch{await send('Не удалось проверить фактическое состояние через API. Слоты не менялись.');}
  }else if(command==='/researchdetails'){
  const arg=(m.text||'').trim().split(/\s+/)[1];const page=Number(arg);
  if(!arg||!Number.isSafeInteger(page)||page<0)await send('Укажите номер страницы, например /researchdetails 0.');

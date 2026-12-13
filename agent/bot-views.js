@@ -1,6 +1,7 @@
 import { readSatellite } from './satellite.js';
 import { readPositions } from './planning.js';
 import { assignResearchSlots } from './research-apply.js';
+import { blockedNotice } from './apply-status.js';
 import { confirmationKeyboard, confirmationText, sameResearchSlots, slotTarget } from './research-confirmation.js';
 import { evidenceLabel, researchText, researchDetails } from './portfolio-research.js';
 
@@ -25,13 +26,20 @@ export async function dashboard({store,key}) {
   successful?.date ? `Последний успешный пересчёт: ${dateText(successful.date)}.` : 'Данных о последнем успешном пересчёте нет.',
   report?.status==='error' ? `Последний сбой пересчёта: ${report.reason||'причина неизвестна'}.` : null,
   report?.status==='in_progress' ? `Идёт вечерняя проверка. Обработано слотов: ${report.checked}.` : null,
-  plan?.status==='blocked' ? `Применение остановлено на слоте №${plan.failedSlot??'?'}. Проверьте новый план.` : null,
+  plan?.status==='blocked' ? blockedNotice(plan) : null,
   `Анализ Black. ${research}`,
  ].filter(Boolean).join('\n');
 }
 
 export async function planView({store,key,page,reader=readSatellite,now=Date.now()}) {
- const run = await store.getResearchRun();
+ const [run,active] = await Promise.all([store.getResearchRun(),store.getActiveResearchPlan?.()]);
+ if(active?.id&&active.id===run?.id){
+  const notice=active.status==='blocked'?blockedNotice(active):active.status==='applying'?
+   'Этот план уже применяется. Проверить ход выполнения можно в /applystatus.':
+   'Этот план уже обработан. Проверить фактические ставки можно в /applystatus.';
+  return {text:[notice,active.status==='blocked'?'Нажмите «Запустить анализ», чтобы собрать новую подборку.':null,
+   page===undefined?researchText(run,{offerConfirmation:false}):researchDetails(run,page)].filter(Boolean).join('\n'),options:{}};
+ }
  const canConfirm = run?.scope==='Black' && run.status==='completed' && run.selected?.length===slotTarget(run) &&
   Number.isFinite(run.finishedAt) && run.finishedAt<=now && now-run.finishedAt<=86400000;
  const options = canConfirm ? {reply_markup:confirmationKeyboard(run)} : {};

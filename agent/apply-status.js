@@ -1,23 +1,59 @@
 import {readSatellite} from './satellite.js';
+
+const reasons = {
+ INSUFFICIENT_EXACT_SALES:'недостаточно продаж',BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE:'недостаточно баланса',
+ AWAITING_MANUAL_ACTIVATION:'ожидает применения',EXACT_MARKET_UNAVAILABLE:'нет полных данных площадок',
+ EXACT_MARKET_EMPTY:'нет предложений',EXACT_SALES_UNAVAILABLE:'нет полной истории продаж',
+ ACCOUNT_READ_FAILED:'не удалось прочитать данные аккаунта',ACCOUNT_REREAD_FAILED:'повторное чтение аккаунта не удалось',
+ GLOBAL_AUTOBUY_DISABLED:'общая автопокупка выключена',SLOT_CHANGED:'состав слота изменился',
+ SLOT_ALREADY_ACTIVE:'в слоте уже действует другая ставка',ACTIVE_MODELS_CHANGED:'активные модели изменились',
+ SLOT_QUANTITY_CHANGED:'изменилось количество покупок',SLOT_CHANGED_DURING_ANALYSIS:'настройки изменились во время проверки',
+ INVALID_BALANCE:'нет корректного баланса',INVALID_PRICE:'не удалось рассчитать цену',
+ PORTFOLIO_WRITE_NOT_VERIFIED:'API не подтвердил новую ставку',DISABLE_NOT_VERIFIED:'API не подтвердил отключение',
+ INTERRUPTED:'проверка записи прервалась',UNKNOWN:'причину установить не удалось',
+};
+
+export function failureCode(error){
+ const message=error?.message;
+ if(Object.hasOwn(reasons,message))return message;
+ return /^UPDATE_\d{3}(?:_|$)/.test(message)?message.slice(0,10):'UNKNOWN';
+}
+export function blockedNotice(plan){
+ const code=plan.failureCode;
+ const cause=!code?'причина не была сохранена':/^UPDATE_\d{3}$/.test(code)?'ответ API '+code.slice(7):reasons[code]||reasons.UNKNOWN;
+ const stage=plan.failureStage==='read'?'До записи дело не дошло.':'Результат попытки нужно сверить через /applystatus.';
+ return `Этот план остановлен на слоте №${plan.failedSlot??'?'} — ${cause}. ${stage} Повторная запись заблокирована. Для замены нужен новый анализ и ваше подтверждение.`;
+}
+export function matchesPlan(s,r){
+ const price=Number(s?.portalsAutobuyMaxPrice);
+ return s?.portalsAutobuy===true&&s.portalsAutobuyQuantity===1&&s.collectionName===r.collection&&
+  s.modelNames?.length===1&&s.modelNames[0]===r.model&&s.backdropNames?.length===1&&s.backdropNames[0]===r.backdrop&&
+  Number.isFinite(price)&&price>0&&(r.ceiling===undefined||price<=r.ceiling);
+}
 export async function applyStatus({store,key,reader=readSatellite}){
  const plan=await store.getActiveResearchPlan?.();
  if(!plan)return null;
  const response=await reader('/user/subscriptions',{},key,'token');
  if(!response.ok||!Array.isArray(response.data))throw Error('ACCOUNT_READ_FAILED');
- const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  const actual=new Map(response.data.map(s=>[s._id,s])),results=new Map((plan.results||[]).map(r=>[r.slot,r]));
  let active=0,chill=0;const lines=[];
- const reasons={INSUFFICIENT_EXACT_SALES:'недостаточно продаж',BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE:'недостаточно баланса',AWAITING_MANUAL_ACTIVATION:'ожидает применения'};
+ const enabledSlots=response.data.filter(s=>s.portalsAutobuy===true);
+ const plannedIds=new Set(plan.rows.map(r=>r.subscriptionId));
  for(const r of plan.rows){
-  const s=actual.get(r.subscriptionId),match=s&&s.collectionName===r.collection&&same(s.modelNames,[r.model])&&same(s.backdropNames,[r.backdrop]);
-  const enabled=match&&s.portalsAutobuy===true&&s.portalsAutobuyQuantity===1;
+  const s=actual.get(r.subscriptionId),enabled=matchesPlan(s,r);
   if(enabled){active++;if(r.collection==='Chill Flame')chill++;}
   const result=results.get(r.slot);
-  const detail=enabled?`${Number(s.portalsAutobuyMaxPrice).toFixed(2)} TON × 1`:s?.portalsAutobuy===true?'активные настройки отличаются от плана':reasons[result?.reason]||'не включён';
+  const price=Number(s?.portalsAutobuyMaxPrice);
+  const amount=Number.isFinite(price)&&price>0?`${price.toFixed(2)} TON × ${s?.portalsAutobuyQuantity??'?'}`:'цена не подтверждена';
+  const detail=!s?'слот отсутствует в API':enabled?amount:s.portalsAutobuy===true
+   ?`отличается от плана. Включено ${s.collectionName} / ${s.modelNames?.join(', ')||'любая модель'} / ${s.backdropNames?.join(', ')||'любой фон'}, ${amount}${price>r.ceiling?' (выше потолка '+r.ceiling+' TON)':''}`
+   :reasons[result?.reason]||'не включён';
   lines.push(`${r.slot}. ${r.collection} / ${r.model}: ${detail}`);
  }
+ const extra=response.data.filter(s=>!plannedIds.has(s._id));
  return [`Применение плана: ${plan.status}; обработано ${plan.index}/${plan.rows.length}.`,
-  `Проверено сейчас через API: активных ${active}/${plan.rows.length}, Chill Flame ${chill}. Все активные совпадения имеют фон Black.`,
-  ...(plan.failedSlot?[`Требуется проверка попытки в слоте ${plan.failedSlot}; повторная запись заблокирована.`]:[]),
+  `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
+  ...(extra.length?[`Вне плана ещё ${extra.length} слотов, включено ${extra.filter(s=>s.portalsAutobuy===true).length}.`]:[]),
+  ...(plan.status==='blocked'?[blockedNotice(plan)]:[]),
   ...lines,'Чтение без изменений.'].join('\n');
 }

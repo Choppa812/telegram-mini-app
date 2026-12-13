@@ -12,6 +12,13 @@ function setup(){
  const deps={store,key:'test',now,enqueue:async(t,m)=>{assert.equal(active?.status,'applying');queued.push(m);},accountReader:async()=>{reads++;return {ok:true,data:Array.from({length:28},(_,i)=>({_id:String(i),collectionName:'Old '+i,modelNames:['Old'],backdropNames:['Black'],portalsAutobuy:false}))};}};
  return {research,deps,queued,get active(){return active;},get reads(){return reads;}};
 }
+test('all-reserve plan warns that confirmation would also authorize reserve orders',()=>{
+ const f=setup();
+ f.research.selected.forEach(row=>{row.evidence={tier:0};});
+ const text=confirmationText(f.research,f.deps.now);
+ assert.match(text,/Все позиции в резерве/);
+ assert.match(text,/Подтверждение разрешит автопокупку/);
+});
 test('generic apply displays a plan-specific confirmation without publishing or enqueueing orders',async()=>{
  const f=setup();const text=await startResearchApply(f.deps);
  assert.match(text,new RegExp('/confirmplan '+researchToken(f.research)));assert.equal(f.active,null);assert.equal(f.reads,0);assert.equal(f.queued.length,0);

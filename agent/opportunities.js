@@ -4,7 +4,10 @@ import { LISTING_MARKETS } from './cross.js';
 export const BUY_FEE = 0.03;
 const SELL_RESERVE = 0.02;
 export const BUY_MARKETS = {telegram:'autobuyTg',portals:'autobuyPortals',mrkt:'autobuyMrkt'};
-export const marketName = name => name === 'tg' ? 'telegram' : name;
+export const marketName = name => {
+  const normalized=typeof name==='string'?name.toLowerCase():name;
+  return normalized==='tg'?'telegram':normalized;
+};
 const roundDown = value => Math.floor((value + 1e-9) * 100) / 100;
 const quantile = (values, q) => [...values].sort((a,b)=>a-b)[Math.floor((values.length-1)*q)];
 
@@ -21,18 +24,30 @@ export function weeklySales(sales, now) {
   });
 }
 
+// The scenario table and the ranking must use the same set of comparable gifts.
+// Retain the latest sale of each serial and keep raw turnover separate.
+export function comparableSales(sales,now) {
+  const all=weeklySales(sales,now).sort((a,b)=>b.time-a.time);
+  const seen=new Set(),known=[],repeated=[];
+  for(const row of all){
+    const key=row.slug||`${row.market}:${row.time}:${row.price}`;
+    if(seen.has(key))repeated.push(row);
+    else {seen.add(key);known.push(row);}
+  }
+  const prices=known.map(row=>row.price);
+  const q1=quantile(prices,.25),q3=quantile(prices,.75);
+  const minimum=Math.max(quantile(prices,.5)*.5,Math.min(q1*.85,q1-2*(q3-q1)));
+  return {all,repeated,comparable:known.filter(row=>row.price>=minimum),outliers:known.filter(row=>row.price<minimum)};
+}
+
 export function compareBids(sales, {now, markets, balance, current, cap, history, market}) {
-  const all = weeklySales(sales, now);
-  const median = quantile(all.map(row => row.price), .5);
-  // Keep these sales in raw counts. A large deviation needs corroboration
-  // before it can justify a new bid or count toward a pilot.
-  const comparable = all.filter(row => row.price >= median * .5);
+  const {all,repeated,comparable,outliers}=comparableSales(sales,now);
   const buy = comparable.filter(row => markets.includes(row.market));
-  const suspicious = all.filter(row => markets.includes(row.market) && row.price < median * .5).length;
+  const suspicious = outliers.filter(row => markets.includes(row.market)).length;
   const counts = limit => ({day:buy.filter(row => row.price <= limit && row.time >= now - 86400000).length,
     week:buy.filter(row => row.price <= limit).length});
   const result = {current:counts(Math.min(current ?? 0, balance / (1 + BUY_FEE))),
-    standard:counts(cap), suspicious, scenarios:[]};
+    standard:counts(cap), suspicious, repeated:repeated.filter(row=>markets.includes(row.market)).length, scenarios:[]};
   if (!(cap > 0)) return result;
   const floors = (market?.rows || []).filter(row => !row.error && Number.isFinite(row.floor) && row.floor > 0);
   const floor = Math.min(...floors.map(row => row.floor));

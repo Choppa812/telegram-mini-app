@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readSatellite } from './satellite.js';
 import { readCrossMarket, isRetiredMarket } from './cross.js';
 import { readVariantSales } from './variants.js';
@@ -11,7 +11,28 @@ const BOT = 'giftpricecontrol812_bot';
 const WALLET = new Intl.NumberFormat('ru-RU',{maximumFractionDigits:9});
 const money = nano => `${WALLET.format(nano/NANO)} TON`;
 const validId = '[a-f0-9]{20}';
-const salePrompt = `Чистое зачисление после комиссии продажи и отдельные расходы на перевод в TON через пробел. При отсутствии расходов укажите 0. Пример 36,8 0,25.`;
+const salePrompt = [
+  'Сколько TON вы получили после всех расходов на продажу? Отправьте одно число, например 36,8.',
+  'Если перевод оплачен отдельно, укажите зачисление после комиссии и расход на перевод через пробел, например 36,8 0,25.',
+  'Покупку бот вычтет сам. Перед сохранением вы увидите расчёт.',
+].join('\n');
+
+function saleDetails(trade){
+  const {proceeds,extras,cost,profit}=trade;
+  return [
+    `Зачислено ${money(proceeds)}. Отдельные расходы ${money(extras)}.`,
+    `После расходов ${money(proceeds-extras)}. Себестоимость ${cost===null?'неизвестна':money(cost)}.`,
+    profit===null?'Для расчёта результата нужна комиссия покупки.':`Чистый результат ${money(profit)}.`,
+    extras>=proceeds?'Проверьте суммы. Расходы не меньше зачисления.':null,
+  ].filter(Boolean).join('\n');
+}
+
+function askSale(trade,send,warning){
+  const heading=trade.soldAt?'Исправление':'Продажа';
+  return send([`${heading} · ${trade.id} · ${trade.version}`,trade.slug,
+    trade.soldAt?'Сейчас в журнале\n'+saleDetails(trade):null,warning,salePrompt].filter(Boolean).join('\n'),
+    {reply_markup:{force_reply:true,input_field_placeholder:'Например 36,8 или 36,8 0,25'}});
+}
 
 function nano(value) {
   if(typeof value==='number'){
@@ -126,8 +147,11 @@ export async function syncPurchases({store,key,send,telegram,reader=readSatellit
       const closed=trades.filter(row=>row.soldAt);
       const known=closed.filter(row=>row.profit!==null);
       const total=known.reduce((sum,row)=>sum+row.profit,0);
-      const recent=closed.sort((a,b)=>b.soldAt-a.soldAt).slice(0,3).map(row=>`${row.slug} · ${row.profit===null?'нужна комиссия покупки':money(row.profit)}`);
-      await send([`Журнал сделок\nОткрыто ${open.length}. Отмечено продаж ${closed.length}. ${known.length?`Чистый результат по ${known.length} продажам — ${money(total)}.`:'Для расчёта результата нужны данные о продажах.'}`,...recent].join('\n'));
+      const recent=closed.sort((a,b)=>b.soldAt-a.soldAt).slice(0,3);
+      const keyboard=recent.map(row=>[{text:`Исправить ${row.slug}`,callback_data:`trade:e:${row.id}:${row.version}`}]);
+      await send([`Журнал сделок\nОткрыто ${open.length}. Отмечено продаж ${closed.length}. ${known.length?`Чистый результат по ${known.length} продажам — ${money(total)}.`:'Для расчёта результата нужны данные о продажах.'}`,
+        ...recent.map(row=>`${row.slug}\n${saleDetails(row)}`)].join('\n\n'),
+        keyboard.length?{reply_markup:{inline_keyboard:keyboard}}:{});
       for(const trade of open.filter(row=>!sent.has(row.id)).reverse().slice(0,3))await purchaseCard(trade,{send,key,estimate},'Открытая сделка');
       if(open.length-sent.size>3)await send('Показаны 3 последние открытые сделки. Кнопки в прежних уведомлениях действуют для каждой покупки.');
     }
@@ -140,22 +164,38 @@ export async function handleTradeUpdate(update,{ownerId,store,send,telegram,key}
   const message=callback?.message??update?.message;
   if (String(message?.chat?.id)!==ownerId||message?.chat?.type!=='private'||
       String((callback?.from??message.from)?.id)!==ownerId)return false;
-  const button=new RegExp(`^trade:([ls]):(${validId})$`).exec(callback?.data??'');
+  const button=new RegExp(`^trade:([lsec]):(${validId})(?::([a-f0-9]+))?$`).exec(callback?.data??'');
   const reply=message.reply_to_message;
-  const prompt=new RegExp(`^Продажа · (${validId})\\n`).exec(reply?.text??'');
+  const prompt=!callback&&new RegExp(`^(Продажа|Исправление) · (${validId})(?: · (\\d+))?\\n`).exec(reply?.text??'');
   if(!callback&&/^\/trades(?:@GiftPriceControl812_bot)?$/i.test(menuCommand(message.text?.trim()??''))){
     try {if((await syncPurchases({store,send,telegram,key,manual:true})).status==='busy')await send('Журнал сейчас обновляется. Повторите /trades через минуту.');}
     catch {await send('Не удалось обновить журнал покупок. Повторите /trades позже.');}
     return true;
   }
   if(!button&&!(prompt&&reply.from?.is_bot&&reply.from?.username?.toLowerCase()===BOT))return false;
-  const trade=await store.getTrade(button?.[2]??prompt[1]);
-  if (button) await telegram('answerCallbackQuery',{callback_query_id:callback.id});
-  if(!trade||trade.soldAt){await send(trade?`${trade.slug} · продажа уже сохранена${trade.profit===null?'':`, чистый результат ${money(trade.profit)}`}.`:'Сделка недоступна.');return true;}
-  if(button?.[1]==='s'){
-    await send(`Продажа · ${trade.id}\n${trade.slug}\n${salePrompt}`,{reply_markup:{force_reply:true,input_field_placeholder:'Зачислено и расходы, через пробел'}});
+  if(button)await telegram('answerCallbackQuery',{callback_query_id:callback.id}).catch(()=>{});
+  const trade=await store.getTrade(button?.[2]??prompt[2]);
+  if(!trade){await send('Сделка недоступна.');return true;}
+  const outdated='Расчёт устарел или сделка уже изменилась. Откройте /trades.';
+  if(button?.[1]==='c'){
+    const draft=await store.getSaleDraft(trade.id);
+    if(!draft||!button[3]||draft.token!==button[3]||draft.version!==trade.version){
+      await send(outdated);return true;
+    }
+    const {proceeds,extras,profit}=draft;
+    const saved=await store.updateTrade(trade.id,trade.version,{
+      soldAt:trade.soldAt??Date.now(),proceeds,extras,profit,...(trade.soldAt?{correctedAt:Date.now()}:{}),
+    },draft.token);
+    await send(saved?`${trade.slug} · ${trade.soldAt?'запись исправлена':'продажа записана'}.\n${saleDetails({...trade,...draft})}`:outdated);
     return true;
   }
+  const editing=button?.[1]==='e'||prompt?.[1]==='Исправление';
+  if(trade.soldAt&&!editing){await send(`${trade.slug} · продажа уже сохранена. Открыть журнал /trades.`);return true;}
+  const version=button?.[3]??prompt?.[3];
+  if((editing&&!trade.soldAt)||((editing||version!==undefined)&&String(trade.version)!==version)){
+    await send(outdated);return true;
+  }
+  if(button?.[1]==='s'||button?.[1]==='e'){await askSale(trade,send);return true;}
   if(button?.[1]==='l'){
     if(trade.listedAt){await send(`${trade.slug} уже отмечен как выставленный.`);return true;}
     const saved=await store.updateTrade(trade.id,trade.version,{listedAt:Date.now()});
@@ -163,14 +203,17 @@ export async function handleTradeUpdate(update,{ownerId,store,send,telegram,key}
     return true;
   }
   const inputs=(message.text??'').trim().split(/\s+/).map(nano);
-  if (inputs.length!==2||inputs.includes(null)){
-    await send(`Продажа · ${trade.id}\n${trade.slug}\n${salePrompt}`,{reply_markup:{force_reply:true}});
+  const [proceeds,extras=0]=inputs;
+  if(inputs.length>2||inputs.includes(null)||!(proceeds>extras)){
+    await askSale(trade,send,'Проверьте ввод. Зачисление должно быть больше отдельных расходов.');
     return true;
   }
-  const [proceeds,extras]=inputs;
   const net=proceeds-extras, profit=trade.cost===null?null:net-trade.cost;
   if(!Number.isSafeInteger(net)||(profit!==null&&!Number.isSafeInteger(profit))){await send('Суммы слишком велики для расчёта. Ответьте на сообщение о продаже ещё раз.');return true;}
-  const saved=await store.updateTrade(trade.id,trade.version,{soldAt:Date.now(),proceeds,extras,profit});
-  await send(saved?`${trade.slug} · продажа записана. ${profit===null?'Для расчёта прибыли нужна комиссия покупки.':`Чистый результат ${money(profit)}.`}`:'Сделка только что обновилась. Проверьте /trades.');
+  const draft={version:trade.version,proceeds,extras,profit,token:randomBytes(12).toString('hex')};
+  await store.saveSaleDraft(trade.id,draft);
+  await send([`${trade.slug} · проверьте расчёт`,saleDetails({...trade,...draft}),
+    'Изменится только журнал. Кнопка действует 30 минут. Чтобы изменить сумму, ответьте на вопрос ещё раз.'].join('\n'),
+    {reply_markup:{inline_keyboard:[[{text:'Сохранить',callback_data:`trade:c:${trade.id}:${draft.token}`}]]}});
   return true;
 }

@@ -87,7 +87,10 @@ function reportText(run) {
   const perPeriod=field=>`${count.day[field]}/${count.week[field]}`;
   const comparison=result.comparison;
   const bids=comparison?.scenarios.map(s=>`${money(s.price)} → ${s.day}/${s.week}`).join(', ');
-  return `${title}, лимит ${money(slot.limit)} TON. ${perPeriod('market')} продаж на площадках слота, ${perPeriod('underLimit')} в пределах ставки, ${day(count)} по цене и балансу с комиссией. Мин. сделка: ${count.min===null?'—':money(count.min)+' TON'}${result.complete?'':' (история неполная)'}.${comparison?`\nСравнение ставок (TON → сделки 24 ч/7 д): ${bids||'нет расчётного потолка'}.${comparison.suspicious?` Отдельно аномально дешёвых: ${comparison.suspicious}.`:''}`:''}`;
+  const filters=[comparison?.suspicious?`аномально дешёвых ${comparison.suspicious}`:null,
+   comparison?.repeated?`повторных продаж ${comparison.repeated}`:null].filter(Boolean).join(', ');
+  const summary=`${title}, лимит ${money(slot.limit)} TON. ${perPeriod('market')} продаж на площадках слота, ${perPeriod('underLimit')} в пределах ставки, ${day(count)} по цене и балансу с комиссией. Мин. сделка: ${count.min===null?'—':money(count.min)+' TON'}${result.complete?'':' (история неполная)'}.`;
+  return comparison?`${summary}\nСравнение ставок (TON → разные подарки за 24 ч/7 д): ${bids||'нет расчётного потолка'}.${filters?' Исключено '+filters+'.':''}`:summary;
  });
  const extra=(value,row)=>value.week-row.comparison.current.week;
  const suggestions=numbers.flatMap(row=>{

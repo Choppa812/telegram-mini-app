@@ -34,7 +34,9 @@ test('purchase scans import open history, catch up from a cursor and send each n
 test('only the owner can record a sale and repeated replies cannot overwrite its profit',async()=>{
   const id='bc'.repeat(10),chat={type:'private',id:10},messages=[];
   const trade={id,slug:'Gift-1',version:0,cost:20_650_000_000};
-  const store={getTrade:async token=>{assert.equal(token,id);return {...trade};},updateTrade:async(_,version,fields)=>{
+  let draft;
+  const store={saveSaleDraft:async(_,data)=>{draft=data;},getSaleDraft:async()=>draft,
+    getTrade:async token=>{assert.equal(token,id);return {...trade};},updateTrade:async(_,version,fields)=>{
     if(trade.version!==version)return false;
     Object.assign(trade,fields,{version:version+1});return true;
   }};
@@ -47,10 +49,51 @@ test('only the owner can record a sale and repeated replies cannot overwrite its
   const message={chat,from:{id:10},text:'24,99 0,25',reply_to_message:{text:messages.at(-1).text,from:{username:'GiftPriceControl812_bot',is_bot:true}}};
   assert.equal(await handleTradeUpdate(action('s',999),deps),false);
   assert.equal(await handleTradeUpdate({message},deps),true);
+  assert.equal(trade.profit,undefined);
+  assert.match(messages.at(-1).text,/4,09 TON/);
+  const data=messages.at(-1).options.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.ok(Buffer.byteLength(data)<=64);
+  await handleTradeUpdate({callback_query:{...action('c').callback_query,data}},deps);
   assert.equal(trade.profit,4_090_000_000);
   await handleTradeUpdate({message:{...message,text:'100 0'}},deps);
   assert.equal(trade.profit,4_090_000_000);
   assert.match(messages.at(-1).text,/уже сохранена/);
+});
+
+test('the owner can correct a sale with a single net payout, without changing its cost or sale date',async()=>{
+  const id='aa'.repeat(10),chat={type:'private',id:10},messages=[];
+  const trade={id,slug:'Gift-1',version:2,cost:51.4e9,soldAt:now,profit:-58.8e9,proceeds:51.4e9,extras:58.8e9};
+  let draft,updates=0;
+  const store={getTrade:async()=>({...trade}),getTrades:async()=>[trade],saveSaleDraft:async(_,row)=>{draft=row;},
+    getSaleDraft:async()=>draft,updateTrade:async(_,version,fields,token)=>{
+      assert.equal(version,trade.version);assert.equal(token,draft.token);updates++;
+      Object.assign(trade,fields,{version:version+1});return true;
+    },acquireTradeScan:async()=>'lease',releaseTradeScan:async()=>{},getPurchaseCursor:async()=>({startedAt:now}),savePurchaseCursor:async()=>{}};
+  const deps={ownerId:'10',store,send:async(text,options)=>messages.push({text,options}),telegram:async()=>({})};
+  const click=(data,actor=10)=>handleTradeUpdate({callback_query:{id:'click',data,from:{id:actor},message:{chat}}},deps);
+  const button=()=>messages.at(-1).options.reply_markup.inline_keyboard[0][0].callback_data;
+  await syncPurchases({...deps,manual:true,now,reader:async()=>({ok:true,data:{purchases:[]}})});
+  assert.match(messages.at(-1).text,/Расходы не меньше/);
+  const edit=button();
+  await click(edit);
+  const reply_to_message={text:messages.at(-1).text,from:{username:'GiftPriceControl812_bot',is_bot:true}};
+  const reply=text=>handleTradeUpdate({message:{chat,from:{id:10},text,reply_to_message}},deps);
+  await reply('51,4 58,8');
+  assert.equal(draft,undefined);
+  assert.equal(messages.at(-1).options.reply_markup.force_reply,true);
+  await reply('48');
+  assert.equal(draft.profit,-3.4e9);
+  const older=button();
+  await reply('58,8');
+  assert.match(messages.at(-1).text,/Чистый результат 7,4 TON/);
+  const save=button();
+  await click(older);
+  assert.equal(await click(save,11),false);
+  assert.equal(updates,0);
+  await click(save);await click(save);await click(edit);
+  assert.equal(updates,1);
+  assert.deepEqual([trade.cost,trade.proceeds,trade.extras,trade.profit,trade.soldAt],[51.4e9,58.8e9,0,7.4e9,now]);
+  assert.match(messages.at(-1).text,/устарел/);
 });
 
 test('resale advice compares same-market confirmed sales with the current exact floor',async()=>{

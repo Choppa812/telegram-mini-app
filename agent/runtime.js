@@ -24,6 +24,7 @@ export function runtime(env = process.env, fetcher = fetch) {
   const prefix = `satellite-control:${env.CONTROL_OWNER_ID}:`;
   const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
   const tradesKey = prefix+'trades';
+  const draftKey = id => prefix+'sale-preview:'+id;
   const tradeLease = prefix+'trade-scan-lease';
   const bidLease = prefix+'bid-write-lease';
   const store = {
@@ -35,9 +36,22 @@ export function runtime(env = process.env, fetcher = fetch) {
     getTrades: async () => (await redis('HVALS',tradesKey)).map(decode),
     getTrade: async id => decode(await redis('HGET',tradesKey,id)),
     addTrade: row => redis('HSETNX',tradesKey,row.id,JSON.stringify(row)),
-    updateTrade: (id,version,change) => redis('EVAL',
-      "local raw=redis.call('HGET',KEYS[1],ARGV[1]); if not raw then return 0 end; local row=cjson.decode(raw); if (row.version or 0)~=tonumber(ARGV[2]) then return 0 end; for k,v in pairs(cjson.decode(ARGV[3])) do row[k]=v end; row.version=tonumber(ARGV[2])+1; redis.call('HSET',KEYS[1],ARGV[1],cjson.encode(row)); return 1",
-      1,tradesKey,id,version,JSON.stringify(change)),
+    saveSaleDraft: (id,draft) => redis('SET',draftKey(id),JSON.stringify(draft),'EX','1800'),
+    getSaleDraft: async id => decode(await redis('GET',draftKey(id))),
+    updateTrade: (id,version,change,token='') => redis('EVAL',`
+      local raw=redis.call('HGET',KEYS[1],ARGV[1])
+      if not raw then return 0 end
+      local row=cjson.decode(raw)
+      if (row.version or 0)~=tonumber(ARGV[2]) then return 0 end
+      if ARGV[4]~='' then
+        local draft=redis.call('GET',KEYS[2])
+        if not draft or cjson.decode(draft).token~=ARGV[4] then return 0 end
+      end
+      for k,v in pairs(cjson.decode(ARGV[3])) do row[k]=v end
+      row.version=tonumber(ARGV[2])+1
+      redis.call('HSET',KEYS[1],ARGV[1],cjson.encode(row))
+      redis.call('DEL',KEYS[2])
+      return 1`,2,tradesKey,draftKey(id),id,version,JSON.stringify(change),token),
     getPurchaseCursor: async () => decode(await redis('GET',prefix+'purchases-cursor')),
     savePurchaseCursor: value => redis('SET',prefix+'purchases-cursor',JSON.stringify(value)),
     purchaseNotified: id => redis('SISMEMBER',prefix+'purchases-notified',id),

@@ -1,4 +1,5 @@
 import { fetchReadWithRetry } from './read-retry.js';
+import { isRetiredMarket } from './cross.js';
 
 const BASE='https://gift-satellite.dev/api';
 const summary=rows=>{
@@ -14,7 +15,7 @@ function combinationSummary(items){
 
 // Read-only inventory and sales discovery. A scan is not a trading plan.
 export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>setTimeout(r,ms)),
-  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop}={}) {
+  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false}={}) {
   if(!key)throw new Error('API_KEY_MISSING');
   const request=async(path,body)=>{
     await pause(1500);
@@ -32,10 +33,15 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
   for(const collection of catalog.slice(offset,offset+limit)){
     const row={collection:collection.name,complete:false,models:[],backdrops:[],combinations:[],pages:0};
     try{
-      const detail=await request('/gift/collection/'+encodeURIComponent(collection.name));
-      if(!Array.isArray(detail.models)||!Array.isArray(detail.backdrops))throw new Error('INVALID_ATTRIBUTES');
-      row.models=detail.models.map(m=>({name:m.name,day:summary([]),week:summary([])}));
-      row.backdrops=detail.backdrops.map(b=>b.name);
+      // Discovery needs trades, not the list of unsold variants. Some collections
+      // have a valid history even when their attribute dictionary is unavailable.
+      if(historyOnly)row.historyOnly=true;
+      else{
+        const detail=await request('/gift/collection/'+encodeURIComponent(collection.name));
+        if(!Array.isArray(detail?.models)||!Array.isArray(detail?.backdrops))throw new Error('INVALID_ATTRIBUTES');
+        row.models=detail.models.map(m=>({name:m.name,day:summary([]),week:summary([])}));
+        row.backdrops=detail.backdrops.map(b=>b.name);
+      }
       const sales=[],seen=new Set();let oldest=Infinity;
       for(let page=0;page<maxPages;page++){
         const data=await request('/history/'+encodeURIComponent(collection.name),{page,pageSize:20,sortBy:'date',...(backdrop?{backdrops:[backdrop]}:{})});
@@ -46,9 +52,14 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         row.pages++;
         for(let i=0;i<data.content.length;i++){
           const sale=data.content[i],id=sale._id;
-          if(typeof id!=='string')throw new Error('MISSING_SALE_ID');
+          if(typeof id!=='string'||!id)throw new Error('MISSING_SALE_ID');
           if(seen.has(id))continue;seen.add(id);
-          if(times[i]<=now&&times[i]>=now-7*86400000&&Number(sale.normalizedPrice)>0&&(!backdrop||sale.backdropName===backdrop))sales.push(sale);
+          if(times[i]>now||times[i]<now-7*86400000||historyOnly&&isRetiredMarket(sale.market))continue;
+          if(typeof sale.backdropName!=='string'||!sale.backdropName.trim())throw new Error('INVALID_HISTORY');
+          if(backdrop&&sale.backdropName!==backdrop)continue;
+          const price=Number(sale.normalizedPrice);
+          if(typeof sale.modelName!=='string'||!sale.modelName.trim()||!Number.isFinite(price)||price<=0)throw new Error('INVALID_HISTORY');
+          sales.push(sale);
         }
         oldest=times.at(-1)??oldest;
         if(data.content.length<20||oldest<now-7*86400000){row.complete=true;break;}
@@ -67,6 +78,6 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
   }
   result.complete=result.collections.every(c=>c.complete);
   result.nextOffset=offset+result.collections.length<catalog.length?offset+result.collections.length:null;
-  result.catalogComplete=offset===0&&result.nextOffset===null&&result.complete;
+  result.catalogComplete=!historyOnly&&offset===0&&result.nextOffset===null&&result.complete;
   return result;
 }

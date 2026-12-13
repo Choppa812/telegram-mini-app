@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {researchCandidates,processResearchStep,rankResearch} from './portfolio-research.js';
 
+test('a brief catalog lease conflict waits and runs only one history-only Black scan',async()=>{
+ let leases=0,scans=0,waits=0;
+ const run={id:'r',status:'discovering',fullCatalog:true,coverage:[],candidates:[],selected:[],index:0,discoveryIndex:0,balance:50};
+ await processResearchStep({run:'r',discoveryIndex:0},{key:'test',send:async()=>{},wait:async()=>{waits++;},
+  store:{acquireCatalogLease:async()=>++leases===1?null:'token',releaseCatalogLease:async()=>{},getResearchRun:async()=>run,saveResearchRun:async()=>{}},
+  scan:async(_,opts)=>{scans++;assert.equal(opts.historyOnly,true);assert.equal(opts.backdrop,'Black');return {catalogTotal:1,collections:[{complete:true,collection:'One',combinations:[]}]};}});
+ assert.deepEqual([waits,scans,run.coverage.length],[1,1,1]);
+});
+
 test('research prefers recurring in-budget matches and retains the approved ceiling separately from the live bid',()=>{
  const make=(model,count,covered)=>({collection:'Chill Flame',model,history:{day:{count},week:{count:7*count}},opportunities:{standard:{day:0,week:covered}}});
  const rows=[make('Loud but out of budget',20,0),make('Buyable',10,3),make('Also buyable',7,2),make('Third',6,1)];

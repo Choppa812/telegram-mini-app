@@ -9,7 +9,7 @@ export async function dailyResearchStatus(store, now = new Date()) {
  const [run, paused, daily, active] = await Promise.all([
   store.getResearchRun(), store.isPaused(), store.getDayReport(day), store.getActiveResearchPlan(),
  ]);
- const lines = [researchText(run)];
+ const lines = [researchText(run,{offerConfirmation:!paused&&(!active?.id||active.id!==run?.id)})];
  if(paused) lines.push('Автонастройка на паузе. Плановый поиск приостановлен.');
  else if(active?.status === 'blocked') lines.push('Прежнее применение остановлено. Новый анализ доступен. Для замены нужен код свежего плана. /positions — фактические слоты.');
  else if(active?.status === 'applying') lines.push('Идёт применение подтверждённого плана. /applystatus — состояние.');

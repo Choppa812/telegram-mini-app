@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recommendPurchase } from './purchase-evidence.js';
+import {compareBids} from './opportunities.js';
+
+test('the scenario table and purchase ranking exclude the same cheap outliers and duplicate gifts',()=>{
+ const now=Date.now();
+ const sales=[20,12,17.9,17.5,20,20,20,20,20,20,20].map((normalizedPrice,i)=>({
+  slug:'Gift-'+(i===3?0:i),_id:String(i),market:'TG',soldAt:new Date(now-i*5*3600000).toISOString(),normalizedPrice,
+ }));
+ const opts={now,cap:18,balance:40,history:{day:{q1:20,count:4},week:{q1:20}},markets:['telegram'],market:{rows:[{market:'tg',floor:20}]}};
+ const recommendation=recommendPurchase(sales,opts);
+ const scenario=compareBids(sales,{...opts,cap:recommendation.price});
+ assert.equal(scenario.standard.week,1);
+ assert.equal(scenario.standard.week,recommendation.atCap);
+ assert.equal(scenario.repeated,1);assert.equal(scenario.suspicious,1);
+});
 import { rankResearch, researchCandidates } from './portfolio-research.js';
 
 const now = Date.parse('2026-12-02T18:00:00Z');

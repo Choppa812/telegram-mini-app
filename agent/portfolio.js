@@ -112,6 +112,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
     readSatellite('/user/me',{},key,'token',fetcher),
   ]);
   if(!latestSlots.ok||!Array.isArray(latestSlots.data)||!latestProfile.ok)throw new Error('ACCOUNT_REREAD_FAILED');
+  if(latestProfile.data?.isAutobuyEnabled!==true)throw new Error('GLOBAL_AUTOBUY_DISABLED');
   const current=latestSlots.data.find(item=>item._id===slot._id),balance=Number(latestProfile.data?.tonBalance);
   if(!current||current._id!==slot._id||current.collectionName!==slot.collectionName||current.portalsAutobuy!==slot.portalsAutobuy||
      !same(current.modelNames,slot.modelNames)||!same(current.backdropNames,slot.backdropNames)||
@@ -132,14 +133,14 @@ export async function applyPortfolioSlot(slotNumber, key, {
   await pause(600);
   const verify=await readSatellite('/user/subscriptions',{},key,'token',fetcher);
   const saved=verify.ok&&Array.isArray(verify.data)?verify.data.find(item=>item._id===current._id):null;
-  if(!saved||saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||!same(saved.backdropNames,[backdrop])||
+  if(!saved||!Number.isFinite(Number(saved.portalsAutobuyMaxPrice))||saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||!same(saved.backdropNames,[backdrop])||
      saved.portalsAutobuy!==true||saved.portalsAutobuyQuantity!==1||Math.abs(Number(saved.portalsAutobuyMaxPrice)-price)>.001)
     throw new Error('PORTFOLIO_WRITE_NOT_VERIFIED');
   return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,backdrop,price,floor,
     daySales:history.day.count,weekSales:history.week.count,balance};
 }
 
-const isMissingMarketData = error => ['EXACT_MARKET_UNAVAILABLE','EXACT_MARKET_EMPTY','EXACT_SALES_UNAVAILABLE'].includes(error?.message);
+export const isMissingMarketData = error => ['EXACT_MARKET_UNAVAILABLE','EXACT_MARKET_EMPTY','EXACT_SALES_UNAVAILABLE'].includes(error?.message);
 
 export async function applyPortfolio(key, options={}) {
   const result={checked:0,changed:0,skipped:0,details:[]};
@@ -154,7 +155,7 @@ export async function applyPortfolio(key, options={}) {
     } catch(error) {
       if(!options.continueOnMarketError||!isMissingMarketData(error))throw error;
       deferred.push(plan.slot);
-      row={changed:false,reason:error.message};
+      row={slot:plan.slot,changed:false,reason:error.message};
     }
     result.checked++;
     if(row.changed)result.changed++;else result.skipped++;

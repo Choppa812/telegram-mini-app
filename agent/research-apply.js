@@ -1,5 +1,6 @@
 import { readSatellite } from './satellite.js';
-import { applyPortfolioSlot } from './portfolio.js';
+import { applyPortfolioSlot, isMissingMarketData } from './portfolio.js';
+import { blockedNotice, failureCode, matchesPlan } from './apply-status.js';
 import {researchToken,confirmationText,sameResearchSlots,slotTarget} from './research-confirmation.js';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const fits=(s,r)=>s.collectionName===r.collection&&same(s.modelNames,[r.model])&&same(s.backdropNames,[r.backdrop]);
@@ -40,10 +41,11 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   const research=await store.getResearchRun();
   if(confirmation){
    if(!/^[a-f0-9]{16}$/.test(confirmation)||!research||confirmation!==researchToken(research))return 'Этот план уже заменён новым. /researchstatus — актуальная подборка. Слоты не менялись.';
-  }else if(existing?.status!=='applying')return confirmationText(research,now);
-  if(existing?.status==='blocked' && existing.id===research?.id) {
-   return 'Этот план остановлен. Подтвердите новую подборку. Повторное применение прежнего плана заблокировано.';
   }
+  if(existing?.status==='blocked' && existing.id===research?.id) {
+   return blockedNotice(existing);
+  }
+  if(!confirmation&&existing?.status!=='applying')return confirmationText(research,now);
   if(existing?.status==='applying'){
    if(confirmation&&existing.id!==research.id)return 'Сначала дождитесь завершения уже подтверждённого плана. /status — состояние.';
    await store.releaseCatalogLease(lease);
@@ -87,26 +89,42 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
   if(await store.isPaused())return;
   if(plan.index===message.index){
    const row=plan.rows[plan.index];
-   const block=async()=>{
+   const block=async(code,stage)=>{
+    plan.failureCode=code;plan.failureStage=stage;
     plan.status='blocked';plan.failedSlot=row.slot;await store.saveActiveResearchPlan(plan);
-    await send(`Применение остановлено на слоте ${row.slot}. Успешно проверено ранее: ${plan.results.length}. Результат текущей попытки требует чтения API; повторное включение не выполняется. /positions — фактические настройки.`);
+    await send(`${blockedNotice(plan)} Проверено ранее ${plan.results.length} из ${plan.rows.length}.`);
    };
-   if(plan.inFlight===plan.index){await block();return;}
-   // Persist before attempting the operation: a crash or unverified write must
-   // never silently re-arm an order which may already have bought one gift.
-   plan.inFlight=plan.index;await store.saveActiveResearchPlan(plan);
+   if(plan.inFlight===plan.index){await block('INTERRUPTED','write');return;}
+   // Only the pre-write hook can cross the boundary from reads to a PUT.
+   // Persist first, then recheck pause. A lost response must never re-arm a bid.
+   const beforeWrite=async()=>{
+    if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
+    plan.inFlight=plan.index;await store.saveActiveResearchPlan(plan);
+    if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
+   };
    let result;
-   try{result=row.preserveExisting?{slot:row.slot,changed:false,reason:'PRESERVED_EXISTING',price:row.ceiling}:await apply(row.slot,key,{portfolio:plan.rows,allowManualActivation:true,allowApprovedReplacement:true,beforeWrite:async()=>{if(await store.isPaused())throw Error('AUTOMATION_PAUSED');}});}
+   try{result=row.preserveExisting?{slot:row.slot,changed:false,reason:'PRESERVED_EXISTING',price:row.ceiling}:await apply(row.slot,key,{portfolio:plan.rows,allowManualActivation:true,allowApprovedReplacement:true,beforeWrite});}
    catch(error){
     if(error?.message==='AUTOMATION_PAUSED'){delete plan.inFlight;await store.saveActiveResearchPlan(plan);return;}
-    await block();return;
+    const code=failureCode(error);
+    const uncertain=plan.inFlight===plan.index||['PORTFOLIO_WRITE_NOT_VERIFIED','DISABLE_NOT_VERIFIED'].includes(code);
+    if(!uncertain&&isMissingMarketData(error)&&plan.readRetry!==plan.index){
+     plan.readRetry=plan.index;
+     await store.saveActiveResearchPlan(plan);
+     await store.releaseCatalogLease(lease);
+     await enqueue('catalog-scan',{kind:'research-apply',run:plan.id,index:plan.index},
+      {idempotencyKey:'apply:'+plan.id+':read-retry:'+plan.index,retentionSeconds:604800});
+     return;
+    }
+    await block(code,uncertain?'write':'read');return;
    }
+   delete plan.readRetry;
    delete plan.inFlight;
    plan.results.push(result);plan.index++;plan.status=plan.index===plan.rows.length?'completed':'applying';
    await store.saveActiveResearchPlan(plan);
    if(plan.status==='completed'){
     const verified=await readSatellite('/user/subscriptions',{},key,'token');
-    const active=verified.ok&&Array.isArray(verified.data)?plan.rows.filter(r=>verified.data.some(s=>s._id===r.subscriptionId&&fits(s,r)&&s.portalsAutobuy===true&&s.portalsAutobuyQuantity===1)).length:null;
+    const active=verified.ok&&Array.isArray(verified.data)?plan.rows.filter(r=>verified.data.some(s=>s._id===r.subscriptionId&&matchesPlan(s,r))).length:null;
     const inactive = plan.results.filter(row=>row.disabled||['INSUFFICIENT_EXACT_SALES','BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'].includes(row.reason));
     const reasons = inactive.map(row=>`№${row.slot} — ${row.reason==='BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'?'не хватает баланса на покупку с комиссией':'недостаточно продаж точного сочетания'}`);
     await send([

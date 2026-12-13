@@ -69,7 +69,27 @@ test('nightly portfolio skips an unavailable market and prices the next slot',as
  assert.equal(report.checked,2);
  assert.equal(report.changed,1);
  assert.equal(f.writes[0].collectionName,'Second');
+ assert.match(report.details[0],/^#3 .*EXACT_MARKET_UNAVAILABLE/);
  assert.match(report.details.at(-1),/слоты 3/);
+});
+
+test('a late global pause stops activation even when balance still covers it',async()=>{
+ const f=fixture();let reads=0;
+ const fetcher=async(url,options)=>new URL(url).pathname.endsWith('/user/me')
+  ?reply({isAutobuyEnabled:++reads===1,tonBalance:100}):f.fetcher(url,options);
+ await assert.rejects(applyPortfolioSlot(3,'test',{...f,fetcher,beforeWrite:async()=>assert.fail('paused')}),/GLOBAL_AUTOBUY_DISABLED/);
+ assert.equal(f.writes.length,0);
+});
+
+test('a missing price on reread never counts as a verified write',async()=>{
+ const f=fixture();
+ const fetcher=async(url,options)=>{
+  const result=await f.fetcher(url,options);
+  if(options.method==='PUT')delete f.state[2].portalsAutobuyMaxPrice;
+  return result;
+ };
+ await assert.rejects(applyPortfolioSlot(3,'test',{...f,fetcher,beforeWrite:async()=>{}}),/PORTFOLIO_WRITE_NOT_VERIFIED/);
+ assert.equal(f.writes.length,1);
 });
 
 test('requires complete exact-model sales and per-purchase balance',async()=>{

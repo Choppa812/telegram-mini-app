@@ -12,7 +12,7 @@ import {confirmationText,confirmationKeyboard,researchPageCount,sameResearchSlot
 const identity=r=>JSON.stringify([r.collection,r.model,r.backdrop]);
 const runningResearch = run => ['running','discovering'].includes(run?.status);
 const STALLED_AFTER_MS = 6 * 60 * 60 * 1000;
-const VALUATION_VERSION = 3;
+const VALUATION_VERSION = 4;
 const THREE_DAYS = 3 * 86400000;
 export const evidenceLabel = tier => ['резерв','ограниченные данные','приоритет'][tier];
 
@@ -81,15 +81,20 @@ export function rankResearch(rows,limit){
   b.history.week.count-a.history.week.count||a.collection.localeCompare(b.collection));
  return diversifySelection(ordered,'Chill Flame',3,true).slice(0,limit);
 }
-export async function startResearch({store,key,enqueue,send,diversify=false,audit=false,fill=false,all=false,retry=false,scheduledDay,accountReader=readSatellite,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function researchLease(store,wait,attempts){
+ for(let attempt=0;attempt<attempts;attempt++){
+  const lease=await store.acquireCatalogLease();
+  if(lease)return lease;
+  if(attempt+1<attempts)await wait(500);
+ }
+ throw Error('RESEARCH_BUSY');
+}
+export async function startResearch({store,key,enqueue,send,diversify=false,audit=false,fill=false,all=false,retry=false,scheduledDay,accountReader=readSatellite,wait=sleep}){
  // Queue sends are pinned to the sending deployment. A correction must acquire
  // the shared checkpoint between steps and resume from the current deployment,
  // rather than letting an old running worker overwrite the revised proposal.
- let lease;
- for(let attempt=0;attempt<60&&!lease;attempt++){
-  lease=await store.acquireCatalogLease();if(!lease)await wait(500);
- }
- if(!lease)throw Error('RESEARCH_BUSY');
+ const lease=await researchLease(store,wait,60);
  try{
   let previous=await store.getResearchRun();
   if(scheduledDay){
@@ -224,8 +229,8 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   return researchText(run);
  }finally{await store.releaseCatalogLease(lease);}
 }
-export async function processResearchStep(message,{store,key,send,enqueue,variantReader=readVariant,marketReader=readCrossMarket,scan=scanCatalog}){
- const lease=await store.acquireCatalogLease();if(!lease)throw Error('RESEARCH_BUSY');
+export async function processResearchStep(message,{store,key,send,enqueue,variantReader=readVariant,marketReader=readCrossMarket,scan=scanCatalog,wait=sleep}){
+ const lease=await researchLease(store,wait,10);
  try{
   const run=await store.getResearchRun();if(!run||run.id!==message.run)return;
   if(run.scheduledDay&&await store.isPaused())return;
@@ -235,7 +240,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
   }
   if(run.status==='discovering'){
    if(message.discoveryIndex===run.discoveryIndex){
-    const result=await scan(key,{offset:run.discoveryIndex,limit:1,maxPages:60,backdrop:'Black'});
+    const result=await scan(key,{offset:run.discoveryIndex,limit:1,maxPages:60,backdrop:'Black',historyOnly:true});
     const seen=new Set(run.candidates.map(identity));
     for(const row of result.collections)for(const c of row.combinations||[]){
      const candidate={...c,collection:row.collection};
@@ -284,7 +289,8 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    catch(error){if(error.message==='INVALID_VARIANT_REQUEST')history={ok:false,complete:false};else throw error;}
    const {sales,...stats}=history;
    history=stats;
-   if(history.ok&&history.complete&&history.day.count>=2&&history.week.count>=8&&!consistentPrices(history))reason='INCONSISTENT_EXACT_PRICES';
+   if(!history.ok||!history.complete)reason='EXACT_SALES_UNAVAILABLE';
+   else if(history.day.count>=2&&history.week.count>=8&&!consistentPrices(history))reason='INCONSISTENT_EXACT_PRICES';
    if(history.ok&&history.complete&&history.day.count>=2&&history.week.count>=8&&consistentPrices(history)){
     const liveSlot=run.scheduledDay&&store.saveMarketObservation&&run.slots?.find(slot=>slot._id&&slot.portalsAutobuy===true&&
       slot.collectionName===collection&&slot.modelNames?.length===1&&slot.modelNames[0]===model&&
@@ -361,11 +367,11 @@ export function splitTelegramText(text) {
  if(text) parts.push(text);
  return parts;
 }
-export function researchText(run){
+export function researchText(run,{offerConfirmation=true}={}){
  if(!run)return 'Подбор портфеля ещё не запущен.';
  const trials=['completed','insufficient'].includes(run.status)?trialCandidates(run.revisedAt?run.selected:run.qualified||run.selected):[];
  const lines=[`Подбор на ${slotTarget(run)} слотов, фон Black: ${run.status}; проверено ${run.index}/${run.candidates.length}; подобрано ${run.selected.length}/${slotTarget(run)}.`,
-  ...(run.fullCatalog?[`Новый обход всех коллекций: ${run.coverage.length}/${run.discoveryTotal??'?'}; полная история у ${run.coverage.filter(r=>r.complete).length}, неполная у ${run.coverage.filter(r=>!r.complete).length}.`,
+  ...(run.fullCatalog?[`Обход коллекций ${run.coverage.length}/${run.discoveryTotal??'?'}. Продажи Black за 7 дней по данным Gift Satellite — полная история у ${run.coverage.filter(r=>r.complete).length}, неполная у ${run.coverage.filter(r=>!r.complete).length}.`,
    `Данные с ${new Date(run.startedAt).toISOString()}${run.finishedAt?' по '+new Date(run.finishedAt).toISOString():''}; баланс при запуске ${run.balance.toFixed(2)} TON.`,
    ...(run.valuationVersion>=3?['Приоритет — сделки в пределах лимита в разные дни и сопоставимые продажи на той же площадке.']:
     ['Приоритет — число сделок, которые укладывались бы в расчётный лимит на площадках автобая.'])]:[]),
@@ -388,7 +394,7 @@ export function researchText(run){
   ...(run.scheduledDay?[`Ежедневный поиск за ${run.scheduledDay}. Новых сочетаний в подборке: ${run.selected.filter(r=>!run.slots.some(s=>s.collectionName===r.collection&&JSON.stringify(s.modelNames)==JSON.stringify([r.model])&&JSON.stringify(s.backdropNames)==JSON.stringify([r.backdrop]))).length}.`,
    'Источники: агрегатор Gift Satellite, Telegram, Portals, MRKT и Onchain. Новый состав — только после вашего согласования; кнопки «Основания» показывают расчёты.']:[]),
   'Требуется полная точная история: минимум 2 продажи за сутки и 8 за неделю. Ценовые расхождения более чем вдвое исключаются. Покупка: 3%; продажа: резерв 2%; запас 1,5 TON до переводов. Это анализ; слоты не изменялись.'];
- if(run.status==='completed')lines.push(confirmationText(run));
+ if(run.status==='completed'&&offerConfirmation)lines.push(confirmationText(run));
  return lines.join('\n');
 }
 
@@ -407,7 +413,7 @@ export function researchDetails(run,page){
   ...run.selected.slice(page*7,page*7+7).map((r,i)=>{
    const floors=r.market.rows.map(m=>m.floor).filter(f=>Number.isFinite(f)&&f>0);
    const exit=Math.min(r.history.day.q1,r.history.week.q1,...floors);
-   const replay=r.opportunities?.scenarios?.length?`\nСравнение ставок (TON → сделки за 24 ч/7 д): ${r.opportunities.scenarios.map(s=>`${fixed(s.price)} → ${s.day}/${s.week}`).join(', ')}.${r.opportunities.suspicious?` Отдельно аномально дешёвых: ${r.opportunities.suspicious}.`:''}`:'';
+   const replay=r.opportunities?.scenarios?.length?`\nСравнение ставок (TON → ${r.opportunities.repeated===undefined?'сделки':'разные подарки'} за 24 ч/7 д): ${r.opportunities.scenarios.map(s=>`${fixed(s.price)} → ${s.day}/${s.week}`).join(', ')}.${r.opportunities.suspicious?` Отдельно аномально дешёвых: ${r.opportunities.suspicious}.`:''}${r.opportunities.repeated?` Повторных продаж исключено ${r.opportunities.repeated}.`:''}`:'';
    const e=r.evidence;
    const routes=e?`\n${evidenceLabel(e.tier)}. В пределах ставки: ${e.atCap} разных подарков. Из них с сопоставимыми продажами на той же площадке: ${e.week} за ${e.days} дн. в недельной выборке.${
     e.routes.length?' Оценка перепродажи: '+e.routes.map(route=>`${route.venue} ${fixed(route.exit)} TON, запас ${fixed(route.net)} TON, ${route.sales} сопоставимых продаж`).join(' / ')+'.':''}${
