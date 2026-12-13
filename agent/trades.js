@@ -149,7 +149,7 @@ export async function syncPurchases({store,key,send,telegram,reader=readSatellit
       const total=known.reduce((sum,row)=>sum+row.profit,0);
       const recent=closed.sort((a,b)=>b.soldAt-a.soldAt).slice(0,3);
       const keyboard=recent.map(row=>[{text:`Исправить ${row.slug}`,callback_data:`trade:e:${row.id}:${row.version}`}]);
-      await send([`Журнал сделок\nОткрыто ${open.length}. Отмечено продаж ${closed.length}. ${known.length?`Чистый результат по ${known.length} продажам — ${money(total)}.`:'Для расчёта результата нужны данные о продажах.'}`,
+      await send([`Журнал сделок\nОткрыто ${open.length}. Отмечено продаж ${closed.length}. ${known.length?`В расчёте ${known.length} из ${closed.length}. Чистый результат ${money(total)}.`:'Для расчёта результата нужны данные о продажах.'}`,
         ...recent.map(row=>`${row.slug}\n${saleDetails(row)}`)].join('\n\n'),
         keyboard.length?{reply_markup:{inline_keyboard:keyboard}}:{});
       for(const trade of open.filter(row=>!sent.has(row.id)).reverse().slice(0,3))await purchaseCard(trade,{send,key,estimate},'Открытая сделка');

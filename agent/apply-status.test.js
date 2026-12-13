@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyStatus} from './apply-status.js';
 import {planView} from './bot-views.js';
+import {menuCommand,menuKeyboard} from './bot-menu.js';
+test('slot reconciliation is available with or without a proposal and only requests status',()=>{
+ for(const token of [undefined,'a'.repeat(16)]){
+  const button=menuKeyboard(token).keyboard.flat().find(b=>b.text==='Сверить слоты');
+  assert.equal(menuCommand(button.text),'/applystatus');
+ }
+});
 
 test('a blocked plan shows actual bids, excess prices and new slots without offering confirmation again',async()=>{
  const row={subscriptionId:'a',slot:1,collection:'Gift',model:'One',backdrop:'Black',ceiling:15,history:{day:{count:2},week:{count:9}}};
@@ -13,6 +20,8 @@ test('a blocked plan shows actual bids, excess prices and new slots without offe
  assert.match(text,/Всего включено по API 2\/3/);
  assert.match(text,/в пределах потолков активных 0\/2/);
  assert.match(text,/выше потолка 15 TON/);
+ assert.match(text,/Включены с другими настройками — №1, 2/);
+ assert.doesNotMatch(text,/Other .+выше потолка/);
  assert.match(text,/Other \/ Black/);
  assert.match(text,/причина не была сохранена/);
  const view=await planView({store});

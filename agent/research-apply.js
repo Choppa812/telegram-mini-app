@@ -1,9 +1,8 @@
 import { readSatellite } from './satellite.js';
 import { applyPortfolioSlot, isMissingMarketData } from './portfolio.js';
-import { blockedNotice, failureCode, matchesPlan } from './apply-status.js';
+import { blockedNotice, failureCode, matchesPlan, sameGift as fits } from './apply-status.js';
 import {researchToken,confirmationText,sameResearchSlots,slotTarget} from './research-confirmation.js';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-const fits=(s,r)=>s.collectionName===r.collection&&same(s.modelNames,[r.model])&&same(s.backdropNames,[r.backdrop]);
 export function assignResearchSlots(selected,slots){
  if(!selected.length||slots.length!==selected.length||
   new Set(slots.map(s=>s._id)).size!==slots.length)throw Error('FULL_PLAN_REQUIRED');

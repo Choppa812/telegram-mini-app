@@ -24,10 +24,13 @@ export function blockedNotice(plan){
  const stage=plan.failureStage==='read'?'До записи дело не дошло.':'Результат попытки нужно сверить через /applystatus.';
  return `Этот план остановлен на слоте №${plan.failedSlot??'?'} — ${cause}. ${stage} Повторная запись заблокирована. Для замены нужен новый анализ и ваше подтверждение.`;
 }
+export function sameGift(s,r){
+ return s?.collectionName===r.collection&&Array.isArray(s?.modelNames)&&s.modelNames.length===1&&s.modelNames[0]===r.model&&
+  Array.isArray(s.backdropNames)&&s.backdropNames.length===1&&s.backdropNames[0]===r.backdrop;
+}
 export function matchesPlan(s,r){
  const price=Number(s?.portalsAutobuyMaxPrice);
- return s?.portalsAutobuy===true&&s.portalsAutobuyQuantity===1&&s.collectionName===r.collection&&
-  s.modelNames?.length===1&&s.modelNames[0]===r.model&&s.backdropNames?.length===1&&s.backdropNames[0]===r.backdrop&&
+ return s?.portalsAutobuy===true&&s.portalsAutobuyQuantity===1&&sameGift(s,r)&&
   Number.isFinite(price)&&price>0&&(r.ceiling===undefined||price<=r.ceiling);
 }
 export async function applyStatus({store,key,reader=readSatellite}){
@@ -36,23 +39,28 @@ export async function applyStatus({store,key,reader=readSatellite}){
  const response=await reader('/user/subscriptions',{},key,'token');
  if(!response.ok||!Array.isArray(response.data))throw Error('ACCOUNT_READ_FAILED');
  const actual=new Map(response.data.map(s=>[s._id,s])),results=new Map((plan.results||[]).map(r=>[r.slot,r]));
- let active=0,chill=0;const lines=[];
+ let active=0,chill=0;const lines=[],different=[],off=[];
  const enabledSlots=response.data.filter(s=>s.portalsAutobuy===true);
  const plannedIds=new Set(plan.rows.map(r=>r.subscriptionId));
  for(const r of plan.rows){
   const s=actual.get(r.subscriptionId),enabled=matchesPlan(s,r);
   if(enabled){active++;if(r.collection==='Chill Flame')chill++;}
+  else if(s?.portalsAutobuy===true)different.push(r.slot);
+  else if(s?.portalsAutobuy===false)off.push(r.slot);
   const result=results.get(r.slot);
   const price=Number(s?.portalsAutobuyMaxPrice);
   const amount=Number.isFinite(price)&&price>0?`${price.toFixed(2)} TON × ${s?.portalsAutobuyQuantity??'?'}`:'цена не подтверждена';
   const detail=!s?'слот отсутствует в API':enabled?amount:s.portalsAutobuy===true
-   ?`отличается от плана. Включено ${s.collectionName} / ${s.modelNames?.join(', ')||'любая модель'} / ${s.backdropNames?.join(', ')||'любой фон'}, ${amount}${price>r.ceiling?' (выше потолка '+r.ceiling+' TON)':''}`
+   ?`отличается от плана. Включено ${s.collectionName} / ${s.modelNames?.join(', ')||'любая модель'} / ${s.backdropNames?.join(', ')||'любой фон'}, ${amount}${sameGift(s,r)&&price>r.ceiling?' (выше потолка '+r.ceiling+' TON)':''}`
    :reasons[result?.reason]||'не включён';
   lines.push(`${r.slot}. ${r.collection} / ${r.model}: ${detail}`);
  }
  const extra=response.data.filter(s=>!plannedIds.has(s._id));
- return [`Применение плана: ${plan.status}; обработано ${plan.index}/${plan.rows.length}.`,
+ const status={blocked:'остановлено',applying:'в процессе',completed:'завершено'}[plan.status]||'нет данных';
+ return [`Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
   `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
+  ...(different.length?[`Включены с другими настройками — №${different.join(', ')}.`]:[]),
+  ...(off.length?[`Выключены — №${off.join(', ')}.`]:[]),
   ...(extra.length?[`Вне плана ещё ${extra.length} слотов, включено ${extra.filter(s=>s.portalsAutobuy===true).length}.`]:[]),
   ...(plan.status==='blocked'?[blockedNotice(plan)]:[]),
   ...lines,'Чтение без изменений.'].join('\n');
