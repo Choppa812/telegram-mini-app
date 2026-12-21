@@ -1,0 +1,93 @@
+import { evaluateValue } from './value-strategy.js';
+import { BUY_MARKETS, marketName } from './opportunities.js';
+import { LISTING_MARKETS } from './cross.js';
+import { fetchReadWithRetry } from './read-retry.js';
+
+export const VALUE_VERSION=5;
+export const giftKey=row=>JSON.stringify([row.collection,row.model,row.backdrop]);
+export const venueLabel=market=>({telegram:'Telegram',portals:'Portals',mrkt:'MRKT'}[market]??'—');
+export const supportsVenue=venue=>Object.hasOwn(BUY_MARKETS,venue);
+export const venueFlags=venue=>({
+ autobuyTg:venue==='telegram',autobuyPortals:venue==='portals',autobuyMrkt:venue==='mrkt',autobuyTonnel:false,
+});
+export const matchesVenue=(s,venue)=>supportsVenue(venue)&&Object.entries(venueFlags(venue))
+ .every(([key,want])=>want?s?.[key]===true:s?.[key]===false);
+
+export function venueCosts(raw=process.env.VALUE_MARKET_FEES) {
+ const override=raw?JSON.parse(raw):{};
+ const result={};
+ for(const market of Object.keys(BUY_MARKETS)){
+  const row=override[market];
+  if(!row)continue;
+  for(const field of ['buyFee','sellFee','transfer','delayHours']){
+   const n=row[field];
+   if(n!==undefined&&(!Number.isFinite(n)||n<0||field.endsWith('Fee')&&n>=1))throw Error('INVALID_MARKET_COST');
+  }
+  if(row.blocked!==undefined&&typeof row.blocked!=='boolean')throw Error('INVALID_MARKET_COST');
+  result[market]=row;
+ }
+ return result;
+}
+
+// Supply is supplementary. Missing metadata must not turn a model into a rare one.
+export async function readModelSupply(collection,key,fetcher=fetch){
+ if(!key||!collection||/[\\/\p{C}]/u.test(collection))return {};
+ try{
+  const url=new URL('https://gift-satellite.dev/api/gift/models/'+encodeURIComponent(collection));
+  const result=await fetchReadWithRetry(url,{method:'GET',redirect:'error',headers:{Authorization:'Token '+key,Accept:'application/json'}},fetcher);
+  if(!result.ok)return {};
+  const data=await result.json();
+  if(!Array.isArray(data))return {};
+  return Object.fromEntries(data.filter(r=>typeof r?.name==='string'&&Number.isSafeInteger(r.rarity)&&r.rarity>0).map(r=>[r.name,r.rarity]));
+ }catch{return {};}
+}
+
+export function priceContext(run,collection,model){
+ const group=run?.peers?.[collection]||[];
+ return {modelSupply:run?.supply?.[collection]?.[model]??null,
+  peerMedians:Array.isArray(group)?group.filter(([name])=>name!==model).map(([,price])=>price):[]};
+}
+
+export function valuePick(target,history,market,{now,balance,cap,context={},venue,allowWatch=true,fees=venueCosts()}){
+ if(!history?.ok||!history.complete||!Array.isArray(history.valueSales)||history.historyDays<7)return {reason:'EXACT_SALES_UNAVAILABLE'};
+ if(!market?.ok||!Array.isArray(market.rows)||!LISTING_MARKETS.every(name=>
+   market.rows.some(row=>!row.error&&marketName(row.market)===marketName(name))))return {reason:'EXACT_MARKET_UNAVAILABLE'};
+ const {collection,model,backdrop}=target;
+ if(backdrop!=='Black'||!(balance>0)||!(cap>0))return {reason:'INVALID_PRICE'};
+ const score=evaluateValue({collection,model,backdrop,now,sales:history.valueSales,market,historyDays:history.historyDays,
+   peerMedians:context.peerMedians??[],modelSupply:context.modelSupply??undefined,balance,cap,fees});
+ const eligible=o=>supportsVenue(o.market)&&(!venue||o.market===venue)&&Number.isFinite(o.price)&&o.price>0&&
+   o.price<=cap&&o.price*(1+Math.max(.03,o.buyFee))+o.transfer<=balance+1e-8;
+ const offer=score.offers.find(eligible);
+ const chosen=offer||(allowWatch&&score.watch.find(eligible));
+ if(!chosen)return {reason:score.reason||'NO_VERIFIED_VENUE'};
+ const value={...chosen,watch:!offer,historyDays:history.historyDays,modelSupply:context.modelSupply??null};
+ return {value,ceiling:value.price};
+}
+
+export function valueOrder(a,b){
+ return Number(a.value.watch)-Number(b.value.watch)||b.value.score-a.value.score||
+  b.value.hits72-a.value.hits72||b.value.week-a.value.week||giftKey(a).localeCompare(giftKey(b));
+}
+export function selectValue(rows,count){
+ const seen=new Set(),out=[];
+ let chill=0;
+ for(const row of rows.filter(r=>r.value&&r.backdrop==='Black').sort(valueOrder)){
+  if(out.length>=count)break;
+  if(seen.has(giftKey(row)))continue;
+  if(row.collection==='Chill Flame'&&++chill>3)continue;
+  out.push(row);seen.add(giftKey(row));
+ }
+ return out;
+}
+export function valueLabel(v){
+ return `${venueLabel(v.market)} · ${v.watch?'резерв':'есть последующий спрос'}`;
+}
+export function valueDetail(v){
+ const premium=Number.isFinite(v.premium)?`${(v.premium*100).toFixed(1)}%`:'недостаточно аналогов';
+ return [valueLabel(v),`Разных экземпляров за сутки и неделю ${v.day} / ${v.week}. История до ${v.historyDays} дн.`,
+  `Премия к другим Black в коллекции ${premium}. Тираж модели ${v.modelSupply??'неизвестен'}.`,
+  `После дешёвых сделок спрос за 24 / 72 ч подтверждался ${v.hits24} / ${v.hits72} раз.`,
+  `Ориентир продажи ${v.exit.toFixed(2)} TON. Расчётные комиссии покупки ${+(v.buyFee*100).toFixed(2)}%, продажи ${+(v.sellFee*100).toFixed(2)}%, прочие расходы ${v.transfer} TON.`
+ ].join('\n');
+}

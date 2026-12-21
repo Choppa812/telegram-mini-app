@@ -6,6 +6,7 @@ import { processResearchStep } from '../portfolio-research.js';
 import { QueueClient,send as enqueue } from '@vercel/queue';
 import { runtime } from '../runtime.js';
 import { processCatalogStep } from '../catalog-step.js';
+import { startPaper, processPaperStep } from '../paper-runner.js';
 const queue=new QueueClient();
 export default queue.handleNodeCallback(async message=>{
  if(message.kind==='after-daily-research'){
@@ -25,5 +26,14 @@ export default queue.handleNodeCallback(async message=>{
   await processBuyChances(message,{...runtime(),enqueue,key:process.env.GIFT_SATELLITE_API_KEY});
   return;
  }
- await (message.kind==='research-apply'?processResearchApply:message.kind==='research'?processResearchStep:processCatalogStep)(message,{...runtime(),enqueue,key:process.env.GIFT_SATELLITE_API_KEY});
+ const deps={...runtime(),enqueue,key:process.env.GIFT_SATELLITE_API_KEY};
+ if(message.kind==='paper')return processPaperStep(message,deps);
+ if(message.kind==='research'){
+  const status=await processResearchStep(message,deps);
+  if(['completed','insufficient'].includes(status)){
+   await startPaper({...deps,source:'research'}).catch(()=>console.warn('Paper comparison deferred after research'));
+  }
+  return;
+ }
+ await (message.kind==='research-apply'?processResearchApply:processCatalogStep)(message,deps);
 },{visibilityTimeoutSeconds:330});

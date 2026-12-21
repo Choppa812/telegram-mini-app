@@ -1,5 +1,6 @@
 import { fetchReadWithRetry } from './read-retry.js';
 import { isRetiredMarket } from './cross.js';
+import { giftSerial } from './value-strategy.js';
 
 const BASE='https://gift-satellite.dev/api';
 const summary=rows=>{
@@ -11,6 +12,16 @@ function combinationSummary(items){
   const prices=items.map(row=>Number(row.normalizedPrice)).filter(Number.isFinite).sort((a,b)=>a-b);
   return {low:prices[Math.floor((prices.length-1)*.1)],
     latest:Math.max(...items.map(row=>Date.parse(row.soldAt)))};
+}
+function observedModels(items){
+  const seen=new Set(),prices=[];
+  for(const item of items){
+    const serial=giftSerial(item)?.replace(/^.*-(\d+)$/,'serial:$1');
+    if(!serial||seen.has(serial))continue;
+    seen.add(serial);prices.push(Number(item.normalizedPrice));
+  }
+  prices.sort((a,b)=>a-b);
+  return {distinctWeek:prices.length,distinctMedian:prices[Math.floor((prices.length-1)/2)]??null};
 }
 
 // Read-only inventory and sales discovery. A scan is not a trading plan.
@@ -70,7 +81,7 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
       for(const sale of sales){const k=JSON.stringify([sale.modelName,sale.backdropName]);
         if(!groups.has(k))groups.set(k,[]);groups.get(k).push(sale);}
       row.combinations=[...groups].map(([k,items])=>({model:JSON.parse(k)[0],backdrop:JSON.parse(k)[1],
-        week:summary(items),day:summary(items.filter(s=>Date.parse(s.soldAt)>=now-86400000)),discovery:combinationSummary(items)}));
+        week:summary(items),day:summary(items.filter(s=>Date.parse(s.soldAt)>=now-86400000)),discovery:combinationSummary(items),...observedModels(items)}));
       row.observedSales=sales.length;
       if(!row.complete)row.error='PAGE_LIMIT_REACHED';
     }catch(error){row.complete=false;row.error=/^(READ_HTTP_\d{3}|INVALID_ATTRIBUTES|INVALID_HISTORY|UNSORTED_HISTORY|MISSING_SALE_ID)$/.test(error.message)?error.message:'READ_FAILED';}

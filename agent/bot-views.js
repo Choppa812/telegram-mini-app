@@ -2,6 +2,7 @@ import { readSatellite } from './satellite.js';
 import { readPositions } from './planning.js';
 import { assignResearchSlots } from './research-apply.js';
 import { blockedNotice } from './apply-status.js';
+import {venueLabel} from './value-policy.js';
 import { confirmationKeyboard, confirmationText, sameResearchSlots, slotTarget } from './research-confirmation.js';
 import { evidenceLabel, researchText, researchDetails } from './portfolio-research.js';
 
@@ -55,7 +56,7 @@ export async function planView({store,key,page,reader=readSatellite,now=Date.now
  const lines = rows.map(row=>{
   const slot = current.data[row.slot-1];
   const before = slot.collectionName ? `${slot.collectionName} / ${slot.modelNames?.join(', ')||'любая модель'} / ${slot.backdropNames?.join(', ')||'любой фон'}` : 'пустой слот';
-  const after = `${row.collection} / ${row.model} / ${row.backdrop}`;
+  const after = `${row.collection} / ${row.model} / ${row.backdrop}${row.venue?' · '+venueLabel(row.venue)+(row.allowWatch?' · резерв':''):''}`;
   const previous = slot.portalsAutobuy ? money(slot.portalsAutobuyMaxPrice) : 'выкл.';
   const evidence = selectedByGift.get(JSON.stringify([row.collection,row.model,row.backdrop]))?.evidence;
   return `${row.slot}. ${before===after?after:`${before} → ${after}`}. ${previous} → потолок ${money(row.ceiling)}${evidence?` · ${evidenceLabel(evidence.tier)}`:''}.`;

@@ -1,6 +1,8 @@
 import {readSatellite} from './satellite.js';
+import { matchesVenue,venueLabel } from './value-policy.js';
 
 const reasons = {
+ NO_VERIFIED_VENUE:'на указанной площадке больше нет подтверждения спроса, замена пропущена',
  INSUFFICIENT_EXACT_SALES:'недостаточно продаж',BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE:'недостаточно баланса',
  AWAITING_MANUAL_ACTIVATION:'ожидает применения',EXACT_MARKET_UNAVAILABLE:'нет полных данных площадок',
  EXACT_MARKET_EMPTY:'нет предложений',EXACT_SALES_UNAVAILABLE:'нет полной истории продаж',
@@ -30,7 +32,7 @@ export function sameGift(s,r){
 }
 export function matchesPlan(s,r){
  const price=Number(s?.portalsAutobuyMaxPrice);
- return s?.portalsAutobuy===true&&s.portalsAutobuyQuantity===1&&sameGift(s,r)&&
+ return s?.portalsAutobuy===true&&s.portalsAutobuyQuantity===1&&sameGift(s,r)&&(!r.venue||matchesVenue(s,r.venue))&&
   Number.isFinite(price)&&price>0&&(r.ceiling===undefined||price<=r.ceiling);
 }
 export async function applyStatus({store,key,reader=readSatellite}){
@@ -53,7 +55,7 @@ export async function applyStatus({store,key,reader=readSatellite}){
   const detail=!s?'слот отсутствует в API':enabled?amount:s.portalsAutobuy===true
    ?`отличается от плана. Включено ${s.collectionName} / ${s.modelNames?.join(', ')||'любая модель'} / ${s.backdropNames?.join(', ')||'любой фон'}, ${amount}${sameGift(s,r)&&price>r.ceiling?' (выше потолка '+r.ceiling+' TON)':''}`
    :reasons[result?.reason]||'не включён';
-  lines.push(`${r.slot}. ${r.collection} / ${r.model}: ${detail}`);
+  lines.push(`${r.slot}. ${r.collection} / ${r.model}${r.venue?' · '+venueLabel(r.venue):''}: ${detail}`);
  }
  const extra=response.data.filter(s=>!plannedIds.has(s._id));
  const status={blocked:'остановлено',applying:'в процессе',completed:'завершено'}[plan.status]||'нет данных';

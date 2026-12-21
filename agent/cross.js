@@ -27,7 +27,8 @@ export async function readCrossMarket(collection, key, fetcher = fetch, pause = 
     const matched = data.filter(item => item?.backdropName === backdrop && (!model || item?.modelName === model) && (!item.currency || item.currency === 'ton') && Number.isFinite(Number(item.normalizedPrice)) && Number(item.normalizedPrice) > 0)
       .sort((a,b)=>Number(a.normalizedPrice)-Number(b.normalizedPrice));
     const listings = matched.map(item => ({ model: item.modelName, price: Number(item.normalizedPrice),
-      ...(captureListings && typeof item.slug==='string' && item.slug.length<=100 ? {slug:item.slug} : {}) }));
+      ...(captureListings && typeof item.slug==='string' && item.slug.length<=100 ? {slug:item.slug} : {}),
+      ...(captureListings && Number.isSafeInteger(item.number??item.giftNumber)&&(item.number??item.giftNumber)>0?{number:item.number??item.giftNumber}:{}) }));
     const floor=listings[0]?.price ?? null;
     const nearFloor = new Set(matched.filter(item=>item.normalizedPrice<=floor*1.08).map(item=>item.slug||item.giftId).filter(Boolean));
     rows.push({ market, count: listings.length, floor, fifth: listings[4]?.price ?? null, distinctNearFloor:nearFloor.size, listings,

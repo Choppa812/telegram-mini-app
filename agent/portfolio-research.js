@@ -7,12 +7,13 @@ import { BUY_MARKETS, compareBids } from './opportunities.js';
 import { recommendPurchase } from './purchase-evidence.js';
 import { captureMarketObservation } from './market-observations.js';
 import { scanCatalog } from './catalog-scan.js';
+import { VALUE_VERSION, priceContext, readModelSupply, valuePick, selectValue, valueLabel, valueDetail } from './value-policy.js';
 import {confirmationText,confirmationKeyboard,researchPageCount,sameResearchSlots,slotTarget} from './research-confirmation.js';
 
 const identity=r=>JSON.stringify([r.collection,r.model,r.backdrop]);
 const runningResearch = run => ['running','discovering'].includes(run?.status);
 const STALLED_AFTER_MS = 6 * 60 * 60 * 1000;
-const VALUATION_VERSION = 4;
+const VALUATION_VERSION = VALUE_VERSION;
 const THREE_DAYS = 3 * 86400000;
 export const evidenceLabel = tier => ['резерв','ограниченные данные','приоритет'][tier];
 
@@ -67,6 +68,7 @@ export function researchCandidates(rows,balance,runId,slots,approved=[]){
  return result;
 }
 export function rankResearch(rows,limit){
+ if(rows.some(row=>row.value))return selectValue(rows,limit);
  const ordered=[...rows].sort((a,b)=>
   (b.evidence?.tier??0)-(a.evidence?.tier??0)||
   (b.evidence?.days??0)-(a.evidence?.days??0)||
@@ -114,6 +116,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   }
   if(retry){
    if(!previous?.fullCatalog||!['completed','insufficient'].includes(previous.status))return 'Сначала дождитесь завершения полного обхода.';
+   if(previous.valuationVersion!==VALUE_VERSION||Date.now()-previous.startedAt>86400000)return 'Нужна новая подборка. Нажмите «Запустить анализ».';
    const retryIndices=previous.coverage.flatMap((r,i)=>!r.complete&&r.error!=='PAGE_LIMIT_REACHED'?[i]:[]);
    if(!retryIndices.length)return 'Коллекций с ошибкой чтения нет.';
    const run={...previous,id:randomUUID(),status:'discovering',retryIndices,retryCursor:0,discoveryIndex:retryIndices[0],revisedAt:Date.now()};delete run.finishedAt;
@@ -141,7 +144,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     status:'discovering',startedAt:Date.now(),progressAt:Date.now(),
     index:0,balance,slotTarget:subs.data.length,slots:subs.data,candidates,selected:[],qualified:[],rejected:[],
     approvedCaps:approvedCeilings(ceilings),
-    coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,
+    coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,peers:{},supply:{},
     scheduledDay:scheduledDay||(sameInventory?previous.scheduledDay:undefined)};
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research',run:run.id,index:0,...(run.status==='discovering'?{discoveryIndex:run.discoveryIndex}:{})},{idempotencyKey:run.id+':all:0',retentionSeconds:604800});
@@ -229,7 +232,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   return researchText(run);
  }finally{await store.releaseCatalogLease(lease);}
 }
-export async function processResearchStep(message,{store,key,send,enqueue,variantReader=readVariant,marketReader=readCrossMarket,scan=scanCatalog,wait=sleep}){
+export async function processResearchStep(message,{store,key,send,enqueue,variantReader=readVariant,marketReader=readCrossMarket,scan=scanCatalog,wait=sleep,supplyReader=readModelSupply}){
  const lease=await researchLease(store,wait,10);
  try{
   const run=await store.getResearchRun();if(!run||run.id!==message.run)return;
@@ -241,11 +244,15 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
   if(run.status==='discovering'){
    if(message.discoveryIndex===run.discoveryIndex){
     const result=await scan(key,{offset:run.discoveryIndex,limit:1,maxPages:60,backdrop:'Black',historyOnly:true});
+    if(run.valuationVersion===VALUE_VERSION)for(const row of result.collections){
+     const peers=row.complete?(row.combinations||[]).filter(c=>c.backdrop==='Black'&&c.distinctWeek>=3&&c.distinctMedian>0):[];
+     (run.peers??={})[row.collection]=peers.map(c=>[c.model,c.distinctMedian]);
+    }
     const seen=new Set(run.candidates.map(identity));
     for(const row of result.collections)for(const c of row.combinations||[]){
      const candidate={...c,collection:row.collection};
      const id=identity(candidate);
-     if(discoveryCandidate(c,run.balance,Date.parse(result.startedAt)||Date.now())&&!seen.has(id)){
+     if((run.valuationVersion!==VALUE_VERSION||c.distinctWeek===undefined||c.distinctWeek>=8)&&discoveryCandidate(c,run.balance,Date.parse(result.startedAt)||Date.now())&&!seen.has(id)){
       run.candidates.push(candidate);seen.add(id);
      }
     }
@@ -271,7 +278,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    await store.releaseCatalogLease(lease);
    if(run.status==='discovering')await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index,discoveryIndex:run.discoveryIndex},{idempotencyKey:run.id+':discover:'+run.discoveryIndex,retentionSeconds:604800});
    else if(run.status==='running')await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index},{idempotencyKey:run.id+':'+run.index,retentionSeconds:604800});
-   return;
+   return run.status;
   }
   if(run.index===message.index){
    const candidate=run.candidates[run.index];
@@ -284,25 +291,36 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
     reason='COLLECTION_LIMIT';
    }else{
    const now=Date.now();
+   const useValue=run.valuationVersion===VALUE_VERSION;
    let history;
-   try{history=await variantReader(collection,model,backdrop,key,{maxPages:100,now,includeSales:true,excludeRetiredMarkets:true});}
+   try{history=await variantReader(collection,model,backdrop,key,{maxPages:useValue?36:100,now,includeSales:true,excludeRetiredMarkets:true,valueHistory:useValue});}
    catch(error){if(error.message==='INVALID_VARIANT_REQUEST')history={ok:false,complete:false};else throw error;}
-   const {sales,...stats}=history;
+   const {sales,valueSales,...stats}=history;
    history=stats;
    if(!history.ok||!history.complete)reason='EXACT_SALES_UNAVAILABLE';
-   else if(history.day.count>=2&&history.week.count>=8&&!consistentPrices(history))reason='INCONSISTENT_EXACT_PRICES';
-   if(history.ok&&history.complete&&history.day.count>=2&&history.week.count>=8&&consistentPrices(history)){
+   else if(!useValue&&history.day.count>=2&&history.week.count>=8&&!consistentPrices(history))reason='INCONSISTENT_EXACT_PRICES';
+   if(history.ok&&history.complete&&history.day.count>=2&&history.week.count>=8&&(useValue||consistentPrices(history))){
     const liveSlot=run.scheduledDay&&store.saveMarketObservation&&run.slots?.find(slot=>slot._id&&slot.portalsAutobuy===true&&
       slot.collectionName===collection&&slot.modelNames?.length===1&&slot.modelNames[0]===model&&
       slot.backdropNames?.length===1&&slot.backdropNames[0]===backdrop);
-    const market=await marketReader(collection,key,undefined,undefined,backdrop,model,{captureListings:Boolean(liveSlot)});
+    const market=await marketReader(collection,key,undefined,undefined,backdrop,model,{captureListings:useValue||Boolean(liveSlot)});
     if(liveSlot&&market.rows?.length){
       try { await captureMarketObservation({store,runId:run.id,slotId:liveSlot._id,market,key}); }
       catch { console.warn('Scheduled market observation unavailable'); }
     }
     const floors=(market.rows||[]).map(r=>r.floor).filter(f=>Number.isFinite(f)&&f>0);
     reason='EXACT_MARKET_UNAVAILABLE';
-    if(market.ok&&market.rows.length===LISTING_MARKETS.length&&floors.length){
+    if(useValue&&market.ok&&floors.length){
+     const supply=run.supply??={};
+     if(!Object.hasOwn(supply,collection))supply[collection]=await supplyReader(collection,key);
+     const cap=Math.min(run.balance/1.03,candidate.approvedCeiling??Infinity,run.approvedCaps?.[identity(candidate)]??Infinity);
+     const pick=valuePick(candidate,{...history,valueSales},market,{now,balance:run.balance,cap,context:priceContext(run,collection,model)});
+     if(pick.value){
+      const {value,ceiling}=pick;
+      const marketSummary={...market,rows:market.rows.map(({listings,...row})=>row)};
+      selected={collection,model,backdrop,ceiling,minWeek:8,pricing:'value',value,history,market:marketSummary,checkedAt:Date.now()};
+     }else reason=pick.reason;
+    }else if(!useValue&&market.ok&&market.rows.length===LISTING_MARKETS.length&&floors.length){
      const floor=Math.min(...floors),price=competitivePrice({ceiling:Math.min(run.balance/1.03,candidate.approvedCeiling??Infinity,run.approvedCaps?.[identity(candidate)]??Infinity),day:history.day.q1,week:history.week.q1,floor});
      reason='NO_POSITIVE_MARGIN';
      if(price>0&&price*1.03<=run.balance){
@@ -345,6 +363,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index},{idempotencyKey:run.id+':'+run.index,retentionSeconds:604800});
   }
+  return run.status;
  }finally{await store.releaseCatalogLease(lease);}
 }
 async function sendScheduledResearch(run,store,send){
@@ -373,7 +392,8 @@ export function researchText(run,{offerConfirmation=true}={}){
  const lines=[`Подбор на ${slotTarget(run)} слотов, фон Black: ${run.status}; проверено ${run.index}/${run.candidates.length}; подобрано ${run.selected.length}/${slotTarget(run)}.`,
   ...(run.fullCatalog?[`Обход коллекций ${run.coverage.length}/${run.discoveryTotal??'?'}. Продажи Black за 7 дней по данным Gift Satellite — полная история у ${run.coverage.filter(r=>r.complete).length}, неполная у ${run.coverage.filter(r=>!r.complete).length}.`,
    `Данные с ${new Date(run.startedAt).toISOString()}${run.finishedAt?' по '+new Date(run.finishedAt).toISOString():''}; баланс при запуске ${run.balance.toFixed(2)} TON.`,
-   ...(run.valuationVersion>=3?['Приоритет — сделки в пределах лимита в разные дни и сопоставимые продажи на той же площадке.']:
+   ...(run.valuationVersion===VALUE_VERSION?['Учитываю цены других моделей Black, тираж, доступные предложения и последующие продажи на той же площадке за 24 и 72 часа.']:
+   run.valuationVersion>=3?['Приоритет — сделки в пределах лимита в разные дни и сопоставимые продажи на той же площадке.']:
     ['Приоритет — число сделок, которые укладывались бы в расчётный лимит на площадках автобая.'])]:[]),
   ...(run.preserveExisting?[`Действующих ставок сохраняется: ${run.selected.filter(r=>r.retained).length}; изменения только для свободных мест.`]:[]),
   ...(run.collectionCaps?.['Chill Flame']===3?['Chill Flame: максимум 3 слота; остальные — другие коллекции.']:[]),
@@ -387,13 +407,13 @@ export function researchText(run,{offerConfirmation=true}={}){
   ...(run.selected.some(r=>r.evidence)?[
    `Состав: приоритет ${run.selected.filter(r=>r.evidence?.tier===2).length}, ограниченные данные ${run.selected.filter(r=>r.evidence?.tier===1).length}, резерв ${run.selected.filter(r=>r.evidence?.tier===0).length}.`,
    'Для резерва не подтверждён полный сценарий покупки и перепродажи по рассчитанной цене.']:[]),
-  ...run.selected.map((r,i)=>`${i+1}. ${r.collection} / ${r.model} / ${r.backdrop}: до ${r.ceiling.toFixed(2)} TON; ${r.history.day.count}/${r.history.week.count} продаж${r.evidence?`; ${evidenceLabel(r.evidence.tier)}, подходящих сделок за неделю: ${r.evidence.week}`:r.opportunities?`, в пределах лимита ${r.opportunities.standard.day}/${r.opportunities.standard.week}`:''}.`),
+  ...run.selected.map((r,i)=>r.value?`${i+1}. ${r.collection} / ${r.model} · ${valueLabel(r.value)} · до ${r.ceiling.toFixed(2)} TON`:`${i+1}. ${r.collection} / ${r.model} / ${r.backdrop}: до ${r.ceiling.toFixed(2)} TON; ${r.history.day.count}/${r.history.week.count} продаж${r.evidence?`; ${evidenceLabel(r.evidence.tier)}, подходящих сделок за неделю: ${r.evidence.week}`:r.opportunities?`, в пределах лимита ${r.opportunities.standard.day}/${r.opportunities.standard.week}`:''}.`),
   ...(trials.length?['Отдельные ставки для обсуждения. Узкий разброс цен по нескольким площадкам, расчёт до расходов на перевод.',
    ...trials.map(row=>{const {trial,standard,current}=row.opportunities; return `${row.collection} / ${row.model} / Black: ${trial.price.toFixed(2)} TON, +${trial.week-Math.max(standard.week,current.week)} исторических сделок за неделю, запас ${trial.net.toFixed(2)} TON.`;}),
    'Эти ставки требуют отдельного согласования.']:[]),
   ...(run.scheduledDay?[`Ежедневный поиск за ${run.scheduledDay}. Новых сочетаний в подборке: ${run.selected.filter(r=>!run.slots.some(s=>s.collectionName===r.collection&&JSON.stringify(s.modelNames)==JSON.stringify([r.model])&&JSON.stringify(s.backdropNames)==JSON.stringify([r.backdrop]))).length}.`,
    'Источники: агрегатор Gift Satellite, Telegram, Portals, MRKT и Onchain. Новый состав — только после вашего согласования; кнопки «Основания» показывают расчёты.']:[]),
-  'Требуется полная точная история: минимум 2 продажи за сутки и 8 за неделю. Ценовые расхождения более чем вдвое исключаются. Покупка: 3%; продажа: резерв 2%; запас 1,5 TON до переводов. Это анализ; слоты не изменялись.'];
+  run.valuationVersion===VALUE_VERSION?'Минимум 2 разных подарка за сутки и 8 за неделю. Расходы оценочные. Подбор сам по себе ставки не меняет.':'Требуется полная точная история: минимум 2 продажи за сутки и 8 за неделю. Ценовые расхождения более чем вдвое исключаются. Покупка: 3%; продажа: резерв 2%; запас 1,5 TON до переводов. Это анализ; слоты не изменялись.'];
  if(run.status==='completed'&&offerConfirmation)lines.push(confirmationText(run));
  return lines.join('\n');
 }
@@ -411,6 +431,7 @@ export function researchDetails(run,page){
  return [`Детали нового подбора; ${run.status}; страница ${page+1}/${pages}.`,
   ...(page===0&&run.fullCatalog?[`Неполная общая история: ${(run.coverage||[]).filter(r=>!r.complete).map(r=>r.collection+' ('+r.error+')').join('; ')||'нет'}.`]:[]),
   ...run.selected.slice(page*7,page*7+7).map((r,i)=>{
+   if(r.value)return `${page*7+i+1}. ${r.collection} / ${r.model} / Black · до ${fixed(r.ceiling)} TON\n${valueDetail(r.value)}\nПредложения по данным Gift Satellite — ${r.market.rows.map(m=>m.market+' '+fixed(m.floor)).join(', ')}.`;
    const floors=r.market.rows.map(m=>m.floor).filter(f=>Number.isFinite(f)&&f>0);
    const exit=Math.min(r.history.day.q1,r.history.week.q1,...floors);
    const replay=r.opportunities?.scenarios?.length?`\nСравнение ставок (TON → ${r.opportunities.repeated===undefined?'сделки':'разные подарки'} за 24 ч/7 д): ${r.opportunities.scenarios.map(s=>`${fixed(s.price)} → ${s.day}/${s.week}`).join(', ')}.${r.opportunities.suspicious?` Отдельно аномально дешёвых: ${r.opportunities.suspicious}.`:''}${r.opportunities.repeated?` Повторных продаж исключено ${r.opportunities.repeated}.`:''}`:'';

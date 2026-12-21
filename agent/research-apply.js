@@ -2,11 +2,13 @@ import { readSatellite } from './satellite.js';
 import { applyPortfolioSlot, isMissingMarketData } from './portfolio.js';
 import { blockedNotice, failureCode, matchesPlan, sameGift as fits } from './apply-status.js';
 import {researchToken,confirmationText,sameResearchSlots,slotTarget} from './research-confirmation.js';
+import { VALUE_VERSION, supportsVenue } from './value-policy.js';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export function assignResearchSlots(selected,slots){
  if(!selected.length||slots.length!==selected.length||
   new Set(slots.map(s=>s._id)).size!==slots.length)throw Error('FULL_PLAN_REQUIRED');
  if(selected.some(r=>r.backdrop!=='Black'))throw Error('BLACK_ONLY_PLAN_REQUIRED');
+ if(selected.some(r=>r.value&&(!supportsVenue(r.value.market)||!Number.isFinite(r.ceiling)||r.ceiling<=0||r.ceiling>r.value.price)))throw Error('INVALID_VALUE_TARGET');
  if(selected.filter(r=>r.collection==='Chill Flame').length>3)throw Error('COLLECTION_LIMIT');
  const used=new Set(),assigned=[];
  // Match exact active settings first and keep the mapping independent of
@@ -24,9 +26,11 @@ export function assignResearchSlots(selected,slots){
  const free=ordered.filter(s=>!used.has(s._id));
  return assigned.map(({row,slot})=>{
   slot=slot||free.shift();
-  const replaces=Object.fromEntries(['collectionName','modelNames','backdropNames','portalsAutobuy','portalsAutobuyQuantity','portalsAutobuyMaxPrice'].filter(k=>slot[k]!==undefined).map(k=>[k,slot[k]]));
+  const replaces=Object.fromEntries(['collectionName','modelNames','backdropNames','portalsAutobuy','portalsAutobuyQuantity','portalsAutobuyMaxPrice','autobuyTg','autobuyPortals','autobuyMrkt','autobuyTonnel'].filter(k=>slot[k]!==undefined).map(k=>[k,slot[k]]));
   return {slot:slots.indexOf(slot)+1,subscriptionId:slot._id,original:slot.collectionName,
-   collection:row.collection,model:row.model,backdrop:row.backdrop,ceiling:row.ceiling,minDay:2,minWeek:8,pricing:'competitive',manualActivation:true,preserveExisting:row.retained===true,replaces};
+   collection:row.collection,model:row.model,backdrop:row.backdrop,ceiling:row.ceiling,minDay:2,minWeek:8,pricing:'competitive',
+   ...(row.value?{pricing:'value',venue:row.value.market,allowWatch:row.value.watch===true}:{}),
+   manualActivation:true,preserveExisting:row.retained===true,replaces};
  }).sort((a,b)=>a.slot-b.slot);
 }
 export async function startResearchApply({store,key,enqueue,confirmation,accountReader=readSatellite,now=Date.now()}){
@@ -55,6 +59,8 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   // offers and account balance are required by applyPortfolioSlot before EVERY
   // write, including when the owner activates a morning plan in the evening.
  if(research?.scope!=='Black'||research?.collectionCaps?.['Chill Flame']!==3||research?.status!=='completed'||research.selected?.length!==slotTarget(research))throw Error('FRESH_FULL_RESEARCH_REQUIRED');
+  if(research.valuationVersion===VALUE_VERSION&&research.selected.some(row=>!row.value||!Number.isFinite(row.checkedAt)||now<row.checkedAt||now-row.checkedAt>86400000))
+    return 'Данные подбора устарели. Запустите новый анализ. Слоты не менялись.';
   if(existing?.id===research.id)return 'Этот портфель уже применён. Проверьте /positions.';
   if(!Number.isFinite(research.finishedAt)||now-research.finishedAt>86400000||research.finishedAt>now)return 'Подбор устарел. Дождитесь нового ежедневного анализа. Слоты не менялись.';
   const response=await accountReader('/user/subscriptions',{},key,'token');
@@ -124,8 +130,8 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
    if(plan.status==='completed'){
     const verified=await readSatellite('/user/subscriptions',{},key,'token');
     const active=verified.ok&&Array.isArray(verified.data)?plan.rows.filter(r=>verified.data.some(s=>s._id===r.subscriptionId&&matchesPlan(s,r))).length:null;
-    const inactive = plan.results.filter(row=>row.disabled||['INSUFFICIENT_EXACT_SALES','BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'].includes(row.reason));
-    const reasons = inactive.map(row=>`№${row.slot} — ${row.reason==='BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'?'не хватает баланса на покупку с комиссией':'недостаточно продаж точного сочетания'}`);
+    const inactive = plan.results.filter(row=>row.disabled||['INSUFFICIENT_EXACT_SALES','NO_VERIFIED_VENUE','BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'].includes(row.reason));
+    const reasons = inactive.map(row=>`№${row.slot} — ${row.reason==='BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'?'не хватает баланса на покупку с комиссией':row.reason==='NO_VERIFIED_VENUE'?'спрос на выбранной площадке не подтвердился, замена пропущена':'недостаточно продаж точного сочетания'}`);
     await send([
      `Проверено ${plan.rows.length} слотов. Активных совпадений с планом: ${active??'не удалось проверить'}/${plan.rows.length}. Изменено слотов: ${plan.results.filter(row=>row.changed).length}.`,
      ...reasons,'/applystatus — результат по каждой позиции. /positions — фактические настройки.',

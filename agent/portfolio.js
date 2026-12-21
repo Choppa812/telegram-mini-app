@@ -3,6 +3,7 @@ import { readVariant } from './variants.js';
 import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
+import {valuePick,matchesVenue,supportsVenue,venueFlags} from './value-policy.js';
 
 export const BASE_PORTFOLIO = [
   {slot:1,original:'Xmas Stocking',collection:'Xmas Stocking',model:'Bloody',ceiling:19.89,minWeek:8},
@@ -58,6 +59,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(!plan||!key||typeof beforeWrite!=='function')throw new Error('PORTFOLIO_CONFIGURATION_MISSING');
   const backdrop=plan.backdrop||'Black';
   if(backdrop!=='Black')throw new Error('BLACK_ONLY_PLAN_REQUIRED');
+  const useValue=plan.pricing==='value';
+  if((useValue&&!supportsVenue(plan.venue))||(!useValue&&plan.venue))throw Error('INVALID_VALUE_TARGET');
   const [slotsResponse,profileResponse]=await Promise.all([
     readSatellite('/user/subscriptions',{},key,'token',fetcher),
     readSatellite('/user/me',{},key,'token',fetcher),
@@ -79,14 +82,31 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(slot.portalsAutobuy===true&&slot.collectionName!==plan.collection&&!approvedReplacement)throw new Error('SLOT_ALREADY_ACTIVE');
   if(slot.portalsAutobuy===true&&!same(slot.modelNames,[plan.model])&&!approvedReplacement)throw new Error('ACTIVE_MODELS_CHANGED');
   if(slot.portalsAutobuyQuantity>1)throw new Error('SLOT_QUANTITY_CHANGED');
-  const history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:100,excludeRetiredMarkets:true});
+  const now=Date.now();
+  const history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:useValue?36:100,
+    excludeRetiredMarkets:true,...(useValue?{valueHistory:true,now}:{})});
   if(!history?.ok||!history.complete)throw new Error('EXACT_SALES_UNAVAILABLE');
-  if(history.week.count<plan.minWeek||history.day.count<(plan.minDay||2)||!Number.isFinite(history.week.q1)||
-     (plan.pricing==='competitive'&&!Number.isFinite(history.day.q1))){
+  const weak=history.week.count<plan.minWeek||history.day.count<(plan.minDay||2)||!Number.isFinite(history.week.q1)||
+     (plan.pricing==='competitive'&&!Number.isFinite(history.day.q1));
+  let market,valued;
+  if(useValue&&!weak){
+    const balance=Number(profileResponse.data.tonBalance);
+    if(!Number.isFinite(balance)||balance<0)throw Error('INVALID_BALANCE');
+    if(!balance)return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
+    market=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model,{captureListings:true});
+    valued=valuePick(plan,history,market,{balance,now,cap:plan.ceiling,venue:plan.venue,allowWatch:plan.allowWatch===true});
+    if(!valued.value&&!['INSUFFICIENT_UNIQUE_SALES','NO_VERIFIED_VENUE','NO_SUPPORTED_VENUE','NO_REPEATED_FOLLOW_THROUGH'].includes(valued.reason)){
+      throw Error(valued.reason==='EXACT_MARKET_UNAVAILABLE'?valued.reason:'EXACT_SALES_UNAVAILABLE');
+    }
+  }
+  if(weak||useValue&&!valued.value){
+    if(useValue&&!planned)return {slot:slotNumber,changed:false,reason:'NO_VERIFIED_VENUE'};
     if(slot.portalsAutobuy!==true)return {slot:slotNumber,changed:false,reason:'INSUFFICIENT_EXACT_SALES'};
     const body=subscriptionBody(slot,{models:slot.modelNames||[]},slot.portalsAutobuyMaxPrice);
     Object.assign(body,{backdropNames:slot.backdropNames||[],portalsAutobuy:false,portalsAutobuyQuantity:0,autobuyTg:false,autobuyPortals:false,autobuyTonnel:false,autobuyMrkt:false});
-    const latest=await readSatellite('/user/subscriptions',{},key,'token',fetcher);
+    const [latest,account]=await Promise.all([readSatellite('/user/subscriptions',{},key,'token',fetcher),
+      useValue?readSatellite('/user/me',{},key,'token',fetcher):null]);
+    if(useValue&&(!account.ok||!Number.isFinite(Number(account.data?.tonBalance))||account.data?.isAutobuyEnabled!==true))throw Error('ACCOUNT_REREAD_FAILED');
     const current=latest.ok&&Array.isArray(latest.data)?latest.data.find(item=>item._id===slot._id):null;
     if(!current||current._id!==slot._id||current.portalsAutobuy!==true||current.collectionName!==slot.collectionName||!same(current.modelNames,slot.modelNames)||!same(current.backdropNames,slot.backdropNames)||current.portalsAutobuyQuantity!==slot.portalsAutobuyQuantity||Number(current.portalsAutobuyMaxPrice)!==Number(slot.portalsAutobuyMaxPrice))throw new Error('SLOT_CHANGED_DURING_ANALYSIS');
     await beforeWrite();
@@ -97,13 +117,13 @@ export async function applyPortfolioSlot(slotNumber, key, {
     if(!saved||saved.portalsAutobuy!==false||saved.portalsAutobuyQuantity!==0)throw new Error('DISABLE_NOT_VERIFIED');
     return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,disabled:true,reason:'INSUFFICIENT_EXACT_SALES'};
   }
-  const market=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model);
+  market??=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model);
   if(!market?.ok||market.model!==plan.model||market.backdrop!==backdrop||!Array.isArray(market.rows)||market.rows.length!==LISTING_MARKETS.length)
     throw new Error('EXACT_MARKET_UNAVAILABLE');
   const floors=market.rows.map(row=>Number(row.floor)).filter(value=>Number.isFinite(value)&&value>0);
   if(!floors.length)throw new Error('EXACT_MARKET_EMPTY');
-  const floor=Math.min(...floors);
-  const price=plan.pricing==='competitive'
+  const floor=useValue?market.rows.find(r=>r.market===(plan.venue==='telegram'?'tg':plan.venue))?.floor:Math.min(...floors);
+  const price=useValue?valued.ceiling:plan.pricing==='competitive'
     ? competitivePrice({ceiling:plan.ceiling,day:history.day.q1,week:history.week.q1,floor})
     : roundDown(Math.min(plan.ceiling,(history.week.q1*.92-3)/1.03,floor-2));
   if(!Number.isFinite(price)||price<=0)throw new Error('INVALID_PRICE');
@@ -120,12 +140,14 @@ export async function applyPortfolioSlot(slotNumber, key, {
      Math.abs(Number(current.portalsAutobuyMaxPrice)-Number(slot.portalsAutobuyMaxPrice))>.001||
      (approvedReplacement&&!replacementAllowed(current)))throw new Error('SLOT_CHANGED_DURING_ANALYSIS');
   if(!Number.isFinite(balance))throw new Error('INVALID_BALANCE');
-  if(balance<price*1.03)return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
+  if(balance<price*(1+Math.max(.03,valued?.value.buyFee??0))+(valued?.value.transfer??0))return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
   const body=subscriptionBody(current,{models:[plan.model]},price);
   Object.assign(body,{subscriptionName:`${plan.collection} / ${plan.model} / ${backdrop}`,collectionName:plan.collection,
     modelNames:[plan.model],backdropNames:[backdrop],symbolNames:[],portalsAutobuy:true,portalsAutobuyQuantity:1,
     autobuyTg:true,autobuyPortals:true,autobuyTonnel:false,autobuyMrkt:true});
+  if(useValue)Object.assign(body,venueFlags(plan.venue));
   if(current.portalsAutobuy===true&&current.collectionName===plan.collection&&
+     (!useValue||matchesVenue(current,plan.venue)&&current.portalsAutobuyQuantity===1)&&
      Math.abs(Number(current.portalsAutobuyMaxPrice)-price)<.001&&same(current.modelNames,[plan.model])&&same(current.backdropNames,[backdrop]))
     return {slot:slotNumber,changed:false,reason:'ALREADY_SET',price};
   await beforeWrite();
@@ -133,11 +155,11 @@ export async function applyPortfolioSlot(slotNumber, key, {
   await pause(600);
   const verify=await readSatellite('/user/subscriptions',{},key,'token',fetcher);
   const saved=verify.ok&&Array.isArray(verify.data)?verify.data.find(item=>item._id===current._id):null;
-  if(!saved||!Number.isFinite(Number(saved.portalsAutobuyMaxPrice))||saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||!same(saved.backdropNames,[backdrop])||
+  if(!saved||useValue&&!matchesVenue(saved,plan.venue)||!Number.isFinite(Number(saved.portalsAutobuyMaxPrice))||saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||!same(saved.backdropNames,[backdrop])||
      saved.portalsAutobuy!==true||saved.portalsAutobuyQuantity!==1||Math.abs(Number(saved.portalsAutobuyMaxPrice)-price)>.001)
     throw new Error('PORTFOLIO_WRITE_NOT_VERIFIED');
   return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,backdrop,price,floor,
-    daySales:history.day.count,weekSales:history.week.count,balance};
+    daySales:valued?.value.day??history.day.count,weekSales:valued?.value.week??history.week.count,balance};
 }
 
 export const isMissingMarketData = error => ['EXACT_MARKET_UNAVAILABLE','EXACT_MARKET_EMPTY','EXACT_SALES_UNAVAILABLE'].includes(error?.message);

@@ -4,6 +4,7 @@ const buttons = {
  plan:'Посмотреть план',
  chances:'Шансы покупки',
  trades:'Журнал сделок',
+ paper:'Виртуальная торговля',
  slots:'Сверить слоты',
  confirm:'Подтвердить этот план',
  pause:'Пауза',
@@ -11,7 +12,7 @@ const buttons = {
 };
 
 export function menuKeyboard(token, pageCount=4) {
- const keyboard = [[buttons.status,buttons.start],[buttons.plan,buttons.chances],[buttons.trades,buttons.slots],[buttons.pause,buttons.resume]];
+ const keyboard = [[buttons.status,buttons.start],[buttons.plan,buttons.chances],[buttons.trades,buttons.slots],[buttons.paper],[buttons.pause,buttons.resume]];
  if(token) {
   const pages=Array.from({length:Math.min(pageCount,12)},(_,index)=>`Основания ${index+1}`);
   const rows=[];
@@ -24,7 +25,7 @@ export function menuKeyboard(token, pageCount=4) {
 export function menuCommand(text) {
  const commands = {
   [buttons.status]:'/dashboard', [buttons.start]:'/researchall', [buttons.plan]:'/plan', [buttons.chances]:'/buychances', [buttons.trades]:'/trades',
-  [buttons.slots]:'/applystatus', [buttons.pause]:'/pause', [buttons.resume]:'/resume',
+  [buttons.slots]:'/applystatus', [buttons.paper]:'/paper', [buttons.pause]:'/pause', [buttons.resume]:'/resume',
  };
  if(Object.hasOwn(commands,text)) return commands[text];
  const page = /^Основания ([1-9]\d*)$/.exec(text);

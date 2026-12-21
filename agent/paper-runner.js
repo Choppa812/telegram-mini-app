@@ -1,0 +1,178 @@
+import {randomUUID} from 'node:crypto';
+import {advancePaper,paperTargets,paperText} from './paper-trading.js';
+import {readVariant} from './variants.js';
+import {readCrossMarket} from './cross.js';
+import {readSatellite} from './satellite.js';
+import {BUY_MARKETS,marketName} from './opportunities.js';
+import {VALUE_VERSION,giftKey,selectValue,priceContext,valuePick,venueCosts} from './value-policy.js';
+
+const DAY=86400000;
+const shape=({collection,model,backdrop})=>({collection,model,backdrop});
+const isExact=r=>r?.collection&&r.model&&r.backdrop==='Black';
+const release=(store,token)=>store.releasePaperLease(token);
+const finished=research=>['completed','insufficient'].includes(research?.status);
+
+function liveSignals(slots,profile,fees){
+ if(profile.isAutobuyEnabled!==true)return [];
+ return slots.flatMap((s,i)=>{
+  const price=Number(s.portalsAutobuyMaxPrice);
+  if(!s.portalsAutobuy||!s.collectionName||s.modelNames?.length!==1||s.backdropNames?.length!==1||
+    s.backdropNames[0]!=='Black'||!(s.portalsAutobuyQuantity>0)||s.symbolNames?.length||String(s.numberPattern??'').trim()||
+    !(price>0)||!Number.isFinite(price))return [];
+  return Object.entries(BUY_MARKETS).filter(([venue,flag])=>s[flag]===true&&!fees[venue]?.blocked)
+   .map(([market])=>({collection:s.collectionName,model:s.modelNames[0],backdrop:'Black',market,slot:String(s._id||i+1),price,...fees[market]}));
+ });
+}
+
+async function schedule(job,enqueue,resume=false){
+ const extra=resume?':resume:'+Math.floor(Date.now()/60000):'';
+ await enqueue('catalog-scan',{kind:'paper',run:job.id,index:job.index},{
+  idempotencyKey:'paper:'+job.id+':'+job.index+extra,retentionSeconds:86400});
+}
+
+// Independent from the financial queue's state and write leases. Never submit
+// a financial command. No retrospective entries when the experiment starts.
+export async function startPaper({store,key,enqueue,reader=readSatellite,now=Date.now(),source='manual'}){
+ if(await store.isPaused())return 'paused';
+ const token=await store.acquirePaperLease();
+ if(!token)return 'busy';
+ let next,resuming=false;
+ try{
+  const [job,state,since,research]=await Promise.all([store.getPaperJob(),store.getPaper(),store.paperSince(),store.getResearchRun()]);
+  if(job&&!job.failed&&job.since===since&&now-job.startedAt<2*3600000){
+   next=job;resuming=true;return 'running';
+  }
+  if(source==='manual'&&state&&now-state.lastAt<1800000&&since<=state.lastAt)return 'current';
+  const recent=finished(research)&&research.finishedAt<=now&&now-research.finishedAt<DAY;
+  const revision=recent?research.id:null;
+  if(source==='research'&&(!revision||revision===state?.researchId))return 'current';
+  if(source==='timer'&&state&&now-state.lastAt<1800000&&since<=state.lastAt&&state.researchId===revision)return 'current';
+  const [account,subs]=await Promise.all([reader('/user/me',{},key,'token'),reader('/user/subscriptions',{},key,'token')]);
+  const balance=Number(account.data?.tonBalance);
+  if(!account.ok||!subs.ok||account.data?.tonBalance==null||!Number.isFinite(balance)||balance<0||!Array.isArray(subs.data))throw Error('PAPER_ACCOUNT_UNAVAILABLE');
+  if(!state&&!(balance>0))return 'waiting';
+  const fees=venueCosts();
+  const baseline=liveSignals(subs.data,account.data,fees).sort((a,b)=>a.slot.localeCompare(b.slot)||a.market.localeCompare(b.market));
+  const refresh=!state||revision&&revision!==state.researchId||since>state.lastAt||!state.proposed.signals.length;
+  // A pre-upgrade shortlist is only a source of model names. Its bids and
+  // historical ranks never enter the new book.
+  const pool=refresh&&finished(research)?research.selected??[]:[];
+  const confirmedCaps=new Map(recent&&research.valuationVersion===VALUE_VERSION?
+    pool.map(r=>[giftKey(r),r.ceiling]):[]);
+  const candidates=[...new Map([...pool,...baseline].filter(isExact).map(r=>[giftKey(r),shape(r)])).values()];
+  const observations=new Map(paperTargets(state).map(row=>[giftKey(row),row]));
+  for(const candidate of candidates)observations.set(giftKey(candidate),candidate);
+  if(!observations.size)return 'waiting';
+  const targets=[...observations.values()].map(row=>({
+    ...row,...(refresh&&candidates.some(c=>giftKey(c)===giftKey(row))?{
+      evaluate:true,cap:confirmedCaps.get(giftKey(row)),context:recent?priceContext(research,row.collection,row.model):{}}:{})
+  }));
+  const baselineKey=JSON.stringify(baseline);
+  next={id:randomUUID(),startedAt:now,index:0,balance,capital:state?state.startNano/1e9:balance,
+    refresh:!!refresh,revision,baselineKey,baseline,targets,fees,slotCount:subs.data.length,since,
+    sourceVersion:recent?research.valuationVersion:null};
+  if(await store.isPaused()||since!==await store.paperSince()){next=null;return 'paused';}
+  await store.savePaperJob(next);
+  return 'started';
+ }finally{
+  await release(store,token);
+  if(next)await schedule(next,enqueue,resuming);
+ }
+}
+
+export async function readPaperSlice(target,job,{key,variantReader=readVariant,marketReader=readCrossMarket,clock=Date.now}){
+ const row=shape(target),now=clock();
+ const history=await variantReader(row.collection,row.model,row.backdrop,key,
+  {now,excludeRetiredMarkets:true,includeSales:true,valueHistory:!!target.evaluate,maxPages:target.evaluate?36:14});
+ if(!history?.ok||!history.complete||!Array.isArray(history.sales))return {error:'history'};
+ const market=await marketReader(row.collection,key,undefined,undefined,row.backdrop,row.model,{captureListings:true});
+ if(!market?.ok||!Array.isArray(market.rows)||market.rows.some(r=>r.error))return {error:'market'};
+ const listings=market.rows.flatMap(book=>(book.listings||[]).map(item=>({
+  ...row,market:marketName(book.market),slug:item.slug,number:item.number,price:item.price,observedAt:book.observedAt,
+ }))).filter(l=>Object.hasOwn(BUY_MARKETS,l.market));
+ const sales=history.sales.filter(s=>Object.hasOwn(BUY_MARKETS,marketName(s.market))).map(s=>({
+  ...row,market:marketName(s.market),slug:s.slug,number:s.number??s.giftNumber??s.serialNumber??s.num??s.serial,normalizedPrice:s.normalizedPrice,soldAt:s.soldAt,currency:s.currency,
+ }));
+ const pick=target.evaluate?valuePick(row,history,market,{now,cap:Math.min(job.capital,target.cap??Infinity),balance:job.capital,fees:job.fees,context:target.context}):{};
+ return {listings,sales,...(pick.value?{candidate:{...row,...pick}}:{}),reason:pick.reason};
+}
+
+async function settle(job,store,token,clock){
+ const [state,slices]=await Promise.all([store.getPaper(),store.readPaperSlices(job.id,job.targets.length)]);
+ if(slices.length!==job.targets.length||slices.some(row=>!row))throw Error('PAPER_SLICE_MISSING');
+ const good=slices.filter(s=>!s.error);
+ if(!good.length){
+  await store.savePaperJob({...job,failed:true});
+  console.warn('Paper comparison could not read market data');
+  return;
+ }
+ const winners=selectValue(good.flatMap(row=>row.candidate?[row.candidate]:[]),job.slotCount);
+ const proposed=winners.map((r,index)=>({...shape(r),...r.value,slot:String(index+1)}));
+ const updateLive=!state||state.baselineKey!==job.baselineKey||job.refresh;
+ const next=advancePaper(state,{now:clock(),id:job.id,balance:job.balance,since:job.since,
+   baseline:updateLive?job.baseline:undefined,proposed:job.refresh?proposed:undefined,
+   listings:good.flatMap(row=>row.listings),sales:good.flatMap(row=>row.sales)});
+ if(!next)throw Error('PAPER_INVALID_STATE');
+ next.baselineKey=job.baselineKey;
+ if(job.refresh){
+  next.researchId=job.revision;next.fromValueScan=job.sourceVersion===VALUE_VERSION;
+  next.rejections=Object.fromEntries([...new Set(good.map(r=>r.reason).filter(Boolean))].map(reason=>[reason,good.filter(r=>r.reason===reason).length]));
+ }
+ next.coverage={checked:good.length,total:slices.length};
+ return store.finishPaper(next,token,job.since);
+}
+
+export async function processPaperStep(message,deps){
+ const {store,enqueue,clock=Date.now,read=readPaperSlice}=deps;
+ const token=await store.acquirePaperLease();
+ if(!token)throw Error('PAPER_BUSY');
+ let next;
+ try{
+  const job=await store.getPaperJob();
+  if(!job||job.failed||job.id!==message.run||await store.isPaused()||job.since!==await store.paperSince())return;
+  if(clock()-job.startedAt>2*3600000)return;
+  if(job.index!==message.index){if(message.index<job.index)next=job;return;}
+  const index=job.index;
+  let slice;
+  try{slice=await read(job.targets[index],job,deps);}
+  catch{slice={error:'unavailable'};}
+  if(await store.isPaused())return;
+  await store.savePaperSlice(job.id,index,slice);
+  if(index+1===job.targets.length){
+   await settle(job,store,token,clock);
+   return;
+  }
+  const advanced={...job,index:index+1};
+  await store.savePaperJob(advanced);
+  next=advanced;
+ }finally{await release(store,token);if(next)await schedule(next,enqueue);}
+}
+
+export async function paperReport(store,now=Date.now()){
+ const [state,job,paused]=await Promise.all([store.getPaper(),store.getPaperJob(),store.isPaused()]);
+ const progress=job?.failed?'Нет полных данных рынка. Пропустил этот срез, повторю по расписанию.':
+  job?now-job.startedAt>2*3600000?'Сбор прервался. Повторю по расписанию.':
+  `Идёт наблюдение. Проверено сочетаний ${job.index} из ${job.targets.length}.`:null;
+ return [paused?'Наблюдения на паузе.':progress,paperText(state),
+  state?.coverage?`Полные данные по ${state.coverage.checked} из ${state.coverage.total} сочетаний последнего среза.`:null,
+  state&&!state.fromValueScan?'Пока сравниваю доступные модели из прежней подборки и действующих слотов. Новую подборку подключу после полного анализа.':null,
+  state&&now-state.lastAt>DAY?'Последний срез старше суток. Данные могут быть устаревшими.':null,
+  'Учтены только замеченные объявления. По умолчанию заложены 3% на покупку и 2% на продажу без перевода между площадками.',
+ ].filter(Boolean).join('\n');
+}
+
+export async function handlePaper(update,deps){
+ const m=update?.message;
+ if(!m||m.chat?.type!=='private'||!deps.ownerId||String(m.chat.id)!==String(deps.ownerId)||
+    String(m.from?.id)!==String(deps.ownerId)||!Number.isSafeInteger(update.update_id))return false;
+ const text=String(m.text||'').trim().replace(/@GiftPriceControl812_bot$/i,'');
+ if(!['/paper','/paperstart','Виртуальная торговля'].includes(text))return false;
+ try{
+  if(text==='/paperstart'){
+   const status=await startPaper(deps);
+   if(status==='waiting'){await deps.send('Жду доступного баланса и моделей Black для виртуального сравнения.');return true;}
+  }
+  await deps.send(await paperReport(deps.store));
+ }catch{await deps.send('Сейчас виртуальный отчёт недоступен. Повторите /paper позже. Реальные ставки не менялись.');}
+ return true;
+}

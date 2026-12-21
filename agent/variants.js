@@ -9,6 +9,7 @@ async function history(collection, key, { model, backdrop, days, maxPages = 12, 
   const cutoff = now - days * 86400000;
   const sales = [];
   let complete = false;
+  let oldest=Infinity;
   for (let page = 0; page < maxPages; page++) {
     if (page) await pause(600);
     const response = await fetchReadWithRetry(new URL(`${BASE}/history/${encodeURIComponent(collection)}`), {
@@ -22,6 +23,8 @@ async function history(collection, key, { model, backdrop, days, maxPages = 12, 
     if (!Array.isArray(data?.content)) throw new Error('INVALID_VARIANT_HISTORY');
     const times = data.content.map(row => Date.parse(row.soldAt || ''));
     if (times.some(time => !Number.isFinite(time))) throw new Error('INVALID_VARIANT_DATE');
+    if(times.length&&times[0]>oldest)throw Error('UNSORTED_VARIANT_HISTORY');
+    oldest=times.at(-1)??oldest;
     for (let i = 1; i < times.length; i++) if (times[i] > times[i - 1]) throw new Error('UNSORTED_VARIANT_HISTORY');
     for (let i = 0; i < data.content.length; i++) {
       const row = data.content[i];
@@ -29,7 +32,7 @@ async function history(collection, key, { model, backdrop, days, maxPages = 12, 
     }
     if (data.content.length < 20 || !times.length || times.at(-1) < cutoff) { complete = true; break; }
   }
-  return { ok: true, sales, complete };
+  return { ok: true, sales, complete, coveredDays:complete?days:Math.max(0,Math.floor((now-oldest)/86400000)) };
 }
 
 export function readVariantSales(collection, model, backdrop, key, options = {}) {
@@ -64,11 +67,17 @@ export function variantLeadsText(result) {
 
 export async function readVariant(collection, model, backdrop, key, options = {}) {
   if (!validName(model) || !validName(backdrop)) throw new Error('INVALID_VARIANT_REQUEST');
-  const result = await history(collection, key, { model, backdrop, days: 7, maxPages: 12, ...options });
+  const now=options.now??Date.now();
+  const result = await history(collection, key, { model, backdrop, days: 7, maxPages: 12, ...options,now,
+    ...(options.valueHistory?{days:30}:{}) });
   if (!result.ok) return result;
-  const dailyCutoff = (options.now ?? Date.now()) - 86400000;
-  const sales = options.excludeRetiredMarkets ? result.sales.filter(row=>!isRetiredMarket(row.market)) : result.sales;
-  return { ok: true, collection, model, backdrop, complete: result.complete, day: stats(sales.filter(row => Date.parse(row.soldAt) >= dailyCutoff)), week: stats(sales), ...(options.includeSales ? {sales} : {}) };
+  const dailyCutoff = now - 86400000;
+  const raw = options.excludeRetiredMarkets ? result.sales.filter(row=>!isRetiredMarket(row.market)) : result.sales;
+  const sales=options.valueHistory?raw.filter(row=>Date.parse(row.soldAt)>=now-7*86400000):raw;
+  const historyDays=result.complete?30:result.coveredDays>=14?14:result.coveredDays>=7?7:0;
+  return { ok: true, collection, model, backdrop, complete: options.valueHistory?historyDays>=7:result.complete,
+    day: stats(sales.filter(row => Date.parse(row.soldAt) >= dailyCutoff)), week: stats(sales),
+    ...(options.includeSales ? {sales} : {}),...(options.valueHistory?{valueSales:raw,historyDays}:{}) };
 }
 
 export function variantText(result) {

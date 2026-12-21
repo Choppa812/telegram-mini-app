@@ -28,6 +28,31 @@ export function runtime(env = process.env, fetcher = fetch) {
   const tradeLease = prefix+'trade-scan-lease';
   const bidLease = prefix+'bid-write-lease';
   const store = {
+    acquirePaperLease: async () => {
+      const token=randomUUID();
+      return await redis('SET',prefix+'paper-lock',token,'NX','EX',330)?token:null;
+    },
+    releasePaperLease: token => redis('EVAL',"if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0",1,prefix+'paper-lock',token),
+    getPaper: async()=>decode(await redis('GET',prefix+'paper-state')),
+    getPaperJob: async()=>decode(await redis('GET',prefix+'paper-job')),
+    savePaperJob: job=>redis('SET',prefix+'paper-job',JSON.stringify(job),'EX',86400),
+    paperSince: async()=>Number(await redis('GET',prefix+'paper-since')||0),
+    savePaperSlice: (id,index,data)=>redis('SET',prefix+'paper-slice:'+id+':'+index,JSON.stringify(data),'EX',10800),
+    readPaperSlices: async(id,count)=>{
+      const result=[];
+      for(let i=0;i<count;i+=10){
+        const keys=Array.from({length:Math.min(count-i,10)},(_,j)=>prefix+'paper-slice:'+id+':'+(i+j));
+        result.push(...(await redis('MGET',...keys)).map(decode));
+      }
+      return result;
+    },
+    finishPaper: (state,token,since)=>redis('EVAL',`
+      if redis.call('GET',KEYS[1])~=ARGV[1] or redis.call('GET',KEYS[2])~='0' then return 0 end
+      if (redis.call('GET',KEYS[3]) or '0')~=ARGV[2] then return 0 end
+      redis.call('SET',KEYS[4],ARGV[3])
+      redis.call('DEL',KEYS[5])
+      return 1`,5,prefix+'paper-lock',prefix+'paused',prefix+'paper-since',prefix+'paper-state',prefix+'paper-job',
+      token,String(since),JSON.stringify(state)),
     acquireBidLease: async () => {
       const token=randomUUID();
       return await redis('SET',bidLease,token,'NX','EX','310') ? token : null;
@@ -107,7 +132,7 @@ export function runtime(env = process.env, fetcher = fetch) {
       return ok ? lease : null;
     },
     releaseFullPortfolio: lease => redis('EVAL', "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end; return 0", 1, `${prefix}full-portfolio-lease`, lease),
-    command: async (id, paused) => redis('EVAL', "local old=redis.call('GET',KEYS[1]); if old and tonumber(old)>=tonumber(ARGV[1]) then return 0 end; redis.call('SET',KEYS[1],ARGV[1]); redis.call('SET',KEYS[2],ARGV[2]); return 1", 2, `${prefix}update`, `${prefix}paused`, String(id), paused ? '1' : '0'),
+    command: async (id, paused) => redis('EVAL', "local old=redis.call('GET',KEYS[1]); if old and tonumber(old)>=tonumber(ARGV[1]) then return 0 end; if ARGV[2]=='0' and redis.call('GET',KEYS[2])~='0' then redis.call('SET',KEYS[3],ARGV[3]) end; redis.call('SET',KEYS[1],ARGV[1]); redis.call('SET',KEYS[2],ARGV[2]); return 1", 3, `${prefix}update`, `${prefix}paused`, prefix+'paper-since', String(id), paused ? '1' : '0', String(Date.now())),
     getReport: async () => decode(await redis('GET', `${prefix}report`)),
     getDailySlots: async day => decode(await redis('GET',prefix+'daily-slots:'+day)),
     saveDailySlots: (day,state) => redis('SET',prefix+'daily-slots:'+day,JSON.stringify(state),'EX','259200'),
