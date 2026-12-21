@@ -137,3 +137,29 @@ test('a pause before queue delivery prevents both simulation and real actions',a
  assert.equal(await startPaper(t.deps),'paused');
  assert.match(await paperReport(t.deps.store),/на паузе/);
 });
+
+test('only the simulation may study slower serial turnover with 30 days of evidence',async()=>{
+ const thin=[2,18,37,44,74,201,333,421,510].map((h,i)=>({...sales[i],market:'portals',normalizedPrice:50,
+  soldAt:new Date(now-h*hour).toISOString()}));
+ const stats={...history,valueSales:thin};
+ assert.equal(valuePick(row,stats,books,opts).reason,'INSUFFICIENT_UNIQUE_SALES');
+ const study={...opts,paperStudy:true};
+ assert.equal(valuePick(row,{...stats,historyDays:14},books,study).value,undefined);
+ assert.equal(valuePick(row,{...stats,valueSales:thin.slice(0,7)},books,study).value,undefined);
+ const candidate={...row,...valuePick(row,stats,books,study)};
+ assert.ok(candidate.value.paperOnly);
+ assert.throws(()=>assignResearchSlots([candidate],[slot]),/PAPER_ONLY/);
+ await assert.rejects(applyPortfolioSlot(1,'test',{portfolio:[{slot:1,...candidate}],beforeWrite:async()=>{}}),/PAPER_ONLY/);
+ const t=trial();
+ await startPaper({...t.deps,now});
+ await processPaperStep(t.queue.shift(),{...t.deps,variantReader:async()=>stats});
+ assert.match(await paperReport(t.deps.store),/по расширенной истории 1/);
+});
+
+test('zero eligible paper bids include the actual exclusion count without inventing fills',async()=>{
+ const t=trial();
+ await startPaper({...t.deps,now});
+ await processPaperStep(t.queue.shift(),{...t.deps,variantReader:async()=>({...history,valueSales:sales.slice(0,2)})});
+ assert.equal(t.state().proposed.signals.length,0);
+ assert.match(await paperReport(t.deps.store),/мало разных экземпляров — 1/);
+});

@@ -8,6 +8,7 @@ export function assignResearchSlots(selected,slots){
  if(!selected.length||slots.length!==selected.length||
   new Set(slots.map(s=>s._id)).size!==slots.length)throw Error('FULL_PLAN_REQUIRED');
  if(selected.some(r=>r.backdrop!=='Black'))throw Error('BLACK_ONLY_PLAN_REQUIRED');
+ if(selected.some(r=>r.value?.paperOnly||r.paperOnly))throw Error('PAPER_ONLY');
  if(selected.some(r=>r.value&&(!supportsVenue(r.value.market)||!Number.isFinite(r.ceiling)||r.ceiling<=0||r.ceiling>r.value.price)))throw Error('INVALID_VALUE_TARGET');
  if(selected.filter(r=>r.collection==='Chill Flame').length>3)throw Error('COLLECTION_LIMIT');
  const used=new Set(),assigned=[];

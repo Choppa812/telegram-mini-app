@@ -129,7 +129,7 @@ function valueScore(offer){
  */
 export function evaluateValue({
   collection,model,backdrop,now,sales,market,historyDays=7,peerMedians=[],balance,cap=Infinity,fees={},
-  modelSupply=null,modelRarityPct=null,
+  modelSupply=null,modelRarityPct=null,paperStudy=false,
 }){
   const offers=[],watch=[];
   const result={offers,watch,reason:null};
@@ -144,7 +144,12 @@ export function evaluateValue({
   const week=rows.filter(s=>s.time>=now-7*DAY);
   const day=week.filter(s=>s.time>=now-DAY).length;
   Object.assign(result,{day,week:week.length,unidentified});
-  if(day<2||week.length<8)return {...result,reason:unidentified?'MISSING_SERIALS':'INSUFFICIENT_UNIQUE_SALES'};
+  const extended=day<2||week.length<8;
+  // Only for the separate simulation. Keep the same venue/exit, cost and
+  // stability checks, and require eight distinct serials in a full month.
+  if(extended&&!(paperStudy===true&&historyDays===30&&rows.length>=8&&day>=1&&week.length>=4)){
+    return {...result,reason:unidentified?'MISSING_SERIALS':'INSUFFICIENT_UNIQUE_SALES'};
+  }
   const peers=Array.isArray(peerMedians)?peerMedians.filter(positive):[];
   const premium=peers.length>=2?median(week.map(s=>s.price))/median(peers)-1:null;
   const checked=new Set();
@@ -176,6 +181,7 @@ export function evaluateValue({
     const competition=positive(book.distinctNearFloor)?book.distinctNearFloor:
       positive(book.count)?book.count:book.listings?.length||null;
     const offer={market:venue,price,exit,net,...cost,...stats,day,week:week.length,
+      ...(extended?{paperOnly:true,month:rows.length}:{}),
       routeWeek:local.length,premium,competition,entries:entries.length,hits24,hits72:matches.length,
       modelRarityPct:positive(modelRarityPct)&&modelRarityPct<=100?modelRarityPct:null,
       modelSupply:Number.isSafeInteger(modelSupply)&&modelSupply>0?modelSupply:null};

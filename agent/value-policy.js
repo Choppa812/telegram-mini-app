@@ -48,14 +48,14 @@ export function priceContext(run,collection,model){
   peerMedians:Array.isArray(group)?group.filter(([name])=>name!==model).map(([,price])=>price):[]};
 }
 
-export function valuePick(target,history,market,{now,balance,cap,context={},venue,allowWatch=true,fees=venueCosts()}){
+export function valuePick(target,history,market,{now,balance,cap,context={},venue,allowWatch=true,fees=venueCosts(),paperStudy=false}){
  if(!history?.ok||!history.complete||!Array.isArray(history.valueSales)||history.historyDays<7)return {reason:'EXACT_SALES_UNAVAILABLE'};
  if(!market?.ok||!Array.isArray(market.rows)||!LISTING_MARKETS.every(name=>
    market.rows.some(row=>!row.error&&marketName(row.market)===marketName(name))))return {reason:'EXACT_MARKET_UNAVAILABLE'};
  const {collection,model,backdrop}=target;
  if(backdrop!=='Black'||!(balance>0)||!(cap>0))return {reason:'INVALID_PRICE'};
  const score=evaluateValue({collection,model,backdrop,now,sales:history.valueSales,market,historyDays:history.historyDays,
-   peerMedians:context.peerMedians??[],modelSupply:context.modelSupply??undefined,balance,cap,fees});
+   peerMedians:context.peerMedians??[],modelSupply:context.modelSupply??undefined,balance,cap,fees,paperStudy});
  const eligible=o=>supportsVenue(o.market)&&(!venue||o.market===venue)&&Number.isFinite(o.price)&&o.price>0&&
    o.price<=cap&&o.price*(1+Math.max(.03,o.buyFee))+o.transfer<=balance+1e-8;
  const offer=score.offers.find(eligible);
@@ -66,7 +66,7 @@ export function valuePick(target,history,market,{now,balance,cap,context={},venu
 }
 
 export function valueOrder(a,b){
- return Number(a.value.watch)-Number(b.value.watch)||b.value.score-a.value.score||
+ return Number(!!a.value.paperOnly)-Number(!!b.value.paperOnly)||Number(a.value.watch)-Number(b.value.watch)||b.value.score-a.value.score||
   b.value.hits72-a.value.hits72||b.value.week-a.value.week||giftKey(a).localeCompare(giftKey(b));
 }
 export function selectValue(rows,count){

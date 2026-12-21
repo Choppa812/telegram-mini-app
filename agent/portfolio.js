@@ -60,6 +60,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const backdrop=plan.backdrop||'Black';
   if(backdrop!=='Black')throw new Error('BLACK_ONLY_PLAN_REQUIRED');
   const useValue=plan.pricing==='value';
+  if(plan.paperOnly||plan.value?.paperOnly)throw Error('PAPER_ONLY');
   if((useValue&&!supportsVenue(plan.venue))||(!useValue&&plan.venue))throw Error('INVALID_VALUE_TARGET');
   const [slotsResponse,profileResponse]=await Promise.all([
     readSatellite('/user/subscriptions',{},key,'token',fetcher),

@@ -252,6 +252,14 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
     for(const row of result.collections)for(const c of row.combinations||[]){
      const candidate={...c,collection:row.collection};
      const id=identity(candidate);
+     if(run.valuationVersion===VALUE_VERSION&&c.backdrop==='Black'&&c.distinctWeek>=4&&c.day?.count>=1&&c.discovery?.low*1.03<=run.balance){
+      // These are names for an independent, read-only replay. They never
+      // enter the real proposal through the paper shortlist.
+      const pool=(run.paperPool??=[]);
+      if(!pool.some(p=>identity(p)===id))pool.push({collection:row.collection,model:c.model,backdrop:'Black',distinctWeek:c.distinctWeek});
+      pool.sort((a,b)=>b.distinctWeek-a.distinctWeek);
+      pool.length=Math.min(pool.length,slotTarget(run));
+     }
      if((run.valuationVersion!==VALUE_VERSION||c.distinctWeek===undefined||c.distinctWeek>=8)&&discoveryCandidate(c,run.balance,Date.parse(result.startedAt)||Date.now())&&!seen.has(id)){
       run.candidates.push(candidate);seen.add(id);
      }
