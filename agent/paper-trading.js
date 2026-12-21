@@ -38,7 +38,10 @@ function signal(row, now) {
   // an exit from the highest or most profitable subsequent transaction.
   const exit=amount(row.exit??(Math.ceil((cost+1.5*NANO)/(1-sellFee)/(NANO/100))/100));
   if (!(exit>0) || !Number.isSafeInteger(cost)) return null;
-  return {...target,slot,price:limit/NANO,exit:exit/NANO,buyFee,sellFee,transfer:fixed/NANO,
+  const counts=[row.day,row.week,row.entries];
+  const evidence=row.paperOnly===true&&counts.every(n=>Number.isSafeInteger(n)&&n>=0)&&row.day<=row.week&&row.entries<=row.week?
+    {day:row.day,week:row.week,entries:row.entries}:{};
+  return {...target,slot,price:limit/NANO,exit:exit/NANO,buyFee,sellFee,transfer:fixed/NANO,...evidence,
     delayHours,watch:row.watch===true,paperOnly:row.paperOnly===true,tier:row.tier,armedAt:now};
 }
 

@@ -165,13 +165,33 @@ export function universeText(u){
  ].filter(Boolean).join('\n');
 }
 
+// Earlier jobs retain per-variant observations until their temporary reads
+// expire. Only show counts from the exact observation that armed the signal.
+const verifiedCounts=r=>[r.day,r.week,r.entries].every(n=>Number.isSafeInteger(n)&&n>=0)&&r.day<=r.week&&r.entries<=r.week;
+export async function planEvidence(state,store){
+ const last=state?.ids?.at(-1),count=state?.coverage?.total;
+ if(!last||!state.universe||!store.readPaperSlices||!Number.isSafeInteger(count)||count<=0||count<state.universe.eligible||
+    !state.proposed.signals.some(r=>r.armedAt===state.lastAt&&!verifiedCounts(r)))return state;
+ try{
+  const data=await store.readPaperSlices(last,count);
+  const byGift=new Map(data.flatMap(s=>s?.evaluated&&s.candidate?[[giftKey(s.candidate),s.candidate.value]]:[]));
+  const signals=state.proposed.signals.map(r=>{
+   const v=byGift.get(giftKey(r));
+   if(r.armedAt!==state.lastAt||verifiedCounts(r)||!v?.paperOnly||!verifiedCounts(v)||
+      r.market!==v.market||r.price!==v.price||r.exit!==v.exit||r.tier!==v.tier)return r;
+   return {...r,day:v.day,week:v.week,entries:v.entries};
+  });
+  return {...state,proposed:{...state.proposed,signals}};
+ }catch{return state;}
+}
 export function paperPlanText(state){
  if(!state)return 'Дождитесь первого виртуального подбора.';
  const book=state.proposed, rows=[...book.signals,...book.open].sort((a,b)=>Number(a.slot)-Number(b.slot));
  const slots=state.universe?.slots;
  return [`Виртуальные ставки · Black · ${rows.length}${slots?'/'+slots:''}`,universeText(state.universe),
   'Лимит покупки → цель продажи, TON. Только симуляция.',
-  ...rows.map(r=>`${r.slot}. ${r.collection} / ${r.model} · ${venueLabel(r.market)} · ${r.price.toFixed(2)} → ${r.exit.toFixed(2)}${r.entryAt?' · куплен условно':r.tier==='reserve'?' · тест':r.watch?' · резерв':''}`),
+  rows.some(verifiedCounts)?'Далее — разные проданные экземпляры за 24 ч / 7 дней по трём площадкам. «В лимите» — из них за неделю на указанной площадке по цене до лимита включительно. Данные на момент подбора.':null,
+  ...rows.map(r=>`${r.slot}. ${r.collection} / ${r.model} · ${venueLabel(r.market)} · ${r.price.toFixed(2)} → ${r.exit.toFixed(2)}${verifiedCounts(r)?' · '+r.day+'/'+r.week+' · в лимите '+r.entries:''}${r.entryAt?' · куплен условно':r.tier==='reserve'?' · тест':r.watch?' · резерв':''}`),
   slots&&slots>rows.length?`Свободно ${slots-rows.length}. Недостаточно подтверждений для остальных ставок.`:null,
   'Тест — меньше независимых сделок. В резерве не подтверждён повторный спрос после дешёвых продаж. Реальные ставки не менялись.',
  ].filter(Boolean).join('\n');

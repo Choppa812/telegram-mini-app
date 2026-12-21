@@ -6,7 +6,7 @@ import {readSatellite} from './satellite.js';
 import {BUY_MARKETS,marketName} from './opportunities.js';
 import {VALUE_VERSION,giftKey,selectValue,priceContext,valuePick,venueCosts} from './value-policy.js';
 import {paperPick} from './paper-selection.js';
-import {allocateStudy,auditInventory,auditText,beginUniverse,evidenceFor,fullLifetime,paperPlanText,scanUniverse,universeStats,universeText,updateDiscovery} from './paper-universe.js';
+import {allocateStudy,auditInventory,auditText,beginUniverse,evidenceFor,fullLifetime,paperPlanText,planEvidence,scanUniverse,universeStats,universeText,updateDiscovery} from './paper-universe.js';
 
 const DAY=86400000;
 const STUDY=2;
@@ -265,8 +265,12 @@ export async function handlePaper(update,deps){
  try{
   if(text==='/paperplan'||text==='Виртуальные ставки'){
    const snapshot=await deps.store.getPaper();
-   const plan=paperPlanText(snapshot?.universe&&!await deps.store.isPaused()?
-    {...snapshot,universe:await auditInventory(snapshot.universe,deps)}:snapshot);
+   let view=snapshot;
+   if(snapshot?.universe&&!await deps.store.isPaused()){
+    const [report,universe]=await Promise.all([planEvidence(snapshot,deps.store),auditInventory(snapshot.universe,deps)]);
+    view={...report,universe};
+   }
+   const plan=paperPlanText(view);
    let part='';
    for(const line of plan.split('\n')){
     if(part.length+line.length>3850){await deps.send(part);part='';}

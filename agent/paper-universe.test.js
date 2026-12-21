@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {handlePaper,processPaperStep,startPaper} from './paper-runner.js';
-import {paperPlanText,allocateStudy,updateDiscovery,auditInventory} from './paper-universe.js';
+import {paperPlanText,planEvidence,allocateStudy,updateDiscovery,auditInventory} from './paper-universe.js';
 import {menuKeyboard} from './bot-menu.js';
 
 const now=Date.now();
@@ -72,7 +72,22 @@ test('full paper selection traverses every collection and model including empty 
  await handlePaper(command('Виртуальные ставки'),t.deps);
  assert.match(t.out.at(-1),/32\. Example/);
  assert.match(paperPlanText(state),/без них — 40/);
+ assert.equal(state.proposed.signals.filter(r=>r.week===3&&r.day===1&&r.entries===0).length,32);
+ assert.match(paperPlanText(state),/1\/3 · в лимите 0/);
  assert.equal(t.queue.length,0);
+});
+test('reporting recovers only verified measurements of the same sweep and does not change saved signals',async()=>{
+ const signal={armedAt:10,collection:'Toy',model:'Gold',backdrop:'Black',market:'portals',price:3,exit:5,tier:'reserve'};
+ const snapshot={ids:['abc'],coverage:{total:1},lastAt:10,universe:{eligible:1},proposed:{signals:[signal]}};
+ const value={...signal,paperOnly:true,day:0,week:3,entries:1};
+ const store={readPaperSlices:async id=>{assert.equal(id,'abc');return [{evaluated:true,candidate:{...signal,value}}];}};
+ assert.equal((await planEvidence(snapshot,store)).proposed.signals[0].entries,1);
+ assert.equal(signal.entries,undefined);
+ value.price=4;
+ assert.equal((await planEvidence(snapshot,store)).proposed.signals[0].week,undefined);
+ value.price=3;
+ snapshot.lastAt=11;
+ assert.equal(await planEvidence(snapshot,store),snapshot);
 });
 test('allocation keeps occupied slots, removes duplicates and counts held Chill Flame against the maximum',()=>{
  const make=(collection,model)=>({collection,model,backdrop:'Black',value:{tier:'reserve',score:4,paperOnly:true,market:'portals',price:5,exit:10,week:5}});
