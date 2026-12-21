@@ -6,7 +6,7 @@ import {readSatellite} from './satellite.js';
 import {BUY_MARKETS,marketName} from './opportunities.js';
 import {VALUE_VERSION,giftKey,selectValue,priceContext,valuePick,venueCosts} from './value-policy.js';
 import {paperPick} from './paper-selection.js';
-import {allocateStudy,beginUniverse,evidenceFor,fullLifetime,paperPlanText,scanUniverse,universeStats,universeText} from './paper-universe.js';
+import {allocateStudy,beginUniverse,evidenceFor,fullLifetime,paperPlanText,scanUniverse,universeStats,universeText,updateDiscovery} from './paper-universe.js';
 
 const DAY=86400000;
 const STUDY=2;
@@ -37,6 +37,13 @@ async function schedule(job,enqueue,resume=false){
 // a financial command. No retrospective entries when the experiment starts.
 export async function startPaper({store,key,enqueue,reader=readSatellite,now=Date.now(),source='manual'}){
  if(await store.isPaused())return 'paused';
+ if(source==='catalog'){
+  const active=await store.getPaperJob();
+  if(active?.phase==='catalog'&&!active.failed&&active.universe.version!==2&&active.since===await store.paperSince()&&now-active.startedAt<fullLifetime){
+   await enqueue('catalog-scan',{kind:'paper',upgrade:true,run:active.id},{idempotencyKey:'paper-recheck:'+active.id+':'+Math.floor(now/60000),retentionSeconds:86400});
+   return 'upgrading';
+  }
+ }
  const token=await store.acquirePaperLease();
  if(!token)return 'busy';
  let next,resuming=false;
@@ -151,13 +158,25 @@ async function settle(job,store,token,clock,send){
 
 export async function processPaperStep(message,deps){
  const {store,enqueue,clock=Date.now,read=readPaperSlice}=deps;
- const token=await store.acquirePaperLease();
+ let token=await store.acquirePaperLease();
+ for(let i=0;message.upgrade&&!token&&i<110;i++){
+  await new Promise(resolve=>setTimeout(resolve,350));
+  token=await store.acquirePaperLease();
+ }
  if(!token)throw Error('PAPER_BUSY');
  let next,follow=false;
  try{
   const job=await store.getPaperJob();
   if(!job||job.failed||job.id!==message.run||await store.isPaused()||job.since!==await store.paperSince())return;
   if(clock()-job.startedAt>fullLifetime)return;
+  if(message.upgrade){
+   if(job.phase!=='catalog'||job.universe.version===2)return;
+   updateDiscovery(job.universe);
+   job.id=randomUUID();
+   await store.savePaperJob(job);
+   next=job;
+   return;
+  }
   if((message.phase||'quotes')!==(job.phase||'quotes')){if(message.phase==='catalog')next=job;return;}
   if(job.index!==message.index){if(message.index<job.index)next=job;return;}
   const deadline=clock()+18000;
@@ -239,6 +258,7 @@ export async function handlePaper(update,deps){
    const status=await startPaper({...deps,source:text==='/paperall'?'catalog':'manual'});
    if(status==='waiting'){await deps.send('Жду доступного баланса и моделей Black для виртуального сравнения.');return true;}
    if(text==='/paperall'){
+    if(status==='upgrading'){await deps.send('Продолжаю обход с сохранённого места. Пропущенные коллекции проверю повторно по датам сделок.');return true;}
     await deps.send(status==='paused'?'Наблюдения на паузе.':status==='started'?'Начал полный подбор Black для виртуальной торговли. Проверю все коллекции, включая модели без продаж. Итог пришлю после завершения. Реальные ставки не меняются.':status==='busy'?'Сбор занят. Ход проверки — /paper.':'Сбор уже идёт. Ход проверки — /paper.');
     return true;
    }

@@ -121,7 +121,17 @@ export async function paperCollection(name, key, options = {}) {
   const result = complete => ({ complete, modelsComplete, models: [...groups.values()], pages });
   while (true) {
     const data = pages ? await history(page) : historyRead.value;
-    const last = lastPage(data, page);
+    let last;
+    try { last = lastPage(data, page); }
+    catch(error) {
+      // Some filtered responses use estimated or sentinel page totals. In
+      // that case require the actual sales to cross our cutoff, or explicitly
+      // fetch the next page until an empty response. Never skip a full page.
+      if(!options.verifyContent || !['INVALID_HISTORY_PAGE','INCOMPLETE_HISTORY_PAGE'].includes(error.message))throw error;
+      if(!data.content.length&&(!page&&Number(data.page?.totalElements)>0||
+        Number(data.page?.totalElements)>page*PAGE_SIZE))throw error;
+      last=!data.content.length;
+    }
     const previousCount = seen.size;
     let previousTime = Infinity;
     for (const sale of data.content) {

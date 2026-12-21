@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {handlePaper,processPaperStep,startPaper} from './paper-runner.js';
-import {paperPlanText,allocateStudy} from './paper-universe.js';
+import {paperPlanText,allocateStudy,updateDiscovery} from './paper-universe.js';
 import {menuKeyboard} from './bot-menu.js';
 
 const now=Date.now();
@@ -29,6 +29,15 @@ function setup(slots=32){
  return {queue,out,data,paths,deps,state:()=>state,pause:()=>{paused=true;}};
 }
 const command=(text,id=1)=>({update_id:1,message:{text,chat:{type:'private',id:1},from:{id}}});
+test('catalog migration keeps verified names and schedules missed names exactly once',()=>{
+ const u={index:3,incomplete:['A','C'],names:['A','B','C','D','E'],models:42,cursor:{page:30}};
+ updateDiscovery(u);updateDiscovery(u);
+ assert.deepEqual(u.names,['B','D','E','A','C']);
+ assert.equal(u.index,1);
+ assert.equal(u.names[u.index],'D');
+ assert.equal(u.cursor.page,30);
+ assert.equal(u.models,42);
+});
 test('full paper selection traverses every collection and model including empty ones, without needing a live plan',async()=>{
  const t=setup();
  assert.equal(await handlePaper(command('/paperall',2),t.deps),false);

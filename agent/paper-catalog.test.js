@@ -141,6 +141,15 @@ test('pagination metadata can prove a full final page or reveal a truncated or w
   }
 });
 
+test('when page counters are unreliable, verify actual end using dates or the next empty page',async()=>{
+ const f=fixture({history:page=>({content:page===0?pageOfSales(0):page===1?[sale(25,27)]:[],page:{number:page,size:20,totalElements:-1,totalPages:-1}})});
+ const result=await f.scan({verifyContent:true});
+ assert.equal(result.pages,3);
+ assert.equal(result.models[0].sales.length,21);
+ assert.equal(result.complete,true);
+ await assert.rejects(fixture({history:()=>({content:[],page:{totalElements:5}})}).scan({verifyContent:true}),/HISTORY_PAGE/);
+});
+
 test('missing, corrupt, unsorted and stalled sales are never mistaken for a complete empty history', async () => {
   for (const bad of [null, {}, { content: null }, { content: [], error: 'failed' }, { content: [sale(1, 4), sale(2, 2)] },
     ...[{ _id: '' }, { soldAt: 'bad' }, { modelName: null }, { normalizedPrice: 0 }, { normalizedPrice: true }, { backdropName: null },

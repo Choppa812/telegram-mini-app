@@ -8,7 +8,20 @@ import {giftSerial} from './value-strategy.js';
 const exact=({collection,model})=>({collection,model,backdrop:'Black'});
 export const fullLifetime=6*3600000;
 export function beginUniverse(){
- return {names:[],index:0,models:0,traded:0,peers:{},shortlist:[],incomplete:[],missing:[],pages:0,attempts:0};
+ return {version:2,names:[],index:0,models:0,traded:0,peers:{},shortlist:[],incomplete:[],missing:[],pages:0,attempts:0};
+}
+
+// Resume a discovery started by an earlier deployment without re-reading
+// successful collections. No quotes have been saved during this first phase.
+export function updateDiscovery(u){
+ if(u.version===2)return;
+ const done=u.names.slice(0,u.index).filter(n=>!u.incomplete.includes(n));
+ u.names=[...done,...u.names.slice(u.index),...u.incomplete];
+ u.index=done.length;
+ u.incomplete=[];
+ u.attempts=0;
+ delete u.lastError;
+ u.version=2;
 }
 
 function mergeRows(first,more){
@@ -54,7 +67,7 @@ export async function scanUniverse(job,{key,clock=Date.now,collections=paperColl
  u.asOf??=clock();
  let result;
  try{
-  result=await collection(name,key,{now:u.asOf,cursor:u.cursor});
+  result=await collection(name,key,{now:u.asOf,cursor:u.cursor,verifyContent:true});
   if(!Array.isArray(result.models)||(!result.complete&&!result.cursor))throw Error('PAPER_INCOMPLETE_PAGE');
  }catch(error){
   result=null;
