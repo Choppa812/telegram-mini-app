@@ -163,7 +163,10 @@ export async function processPaperStep(message,deps){
   await new Promise(resolve=>setTimeout(resolve,350));
   token=await store.acquirePaperLease();
  }
- if(!token)throw Error('PAPER_BUSY');
+ if(!token){
+  if((await store.getPaperJob())?.id!==message.run)return;
+  throw Error('PAPER_BUSY');
+ }
  let next,follow=false;
  try{
   const job=await store.getPaperJob();
@@ -225,6 +228,15 @@ export async function paperReport(store,now=Date.now()){
  const reasons={INSUFFICIENT_UNIQUE_SALES:'мало разных экземпляров',MISSING_SERIALS:'не хватает номеров подарков',
    NO_SUPPORTED_VENUE:'на одной площадке не совпали спрос, цены и расходы',NO_VERIFIED_VENUE:'нет допустимой ставки',
    EXACT_MARKET_UNAVAILABLE:'неполные предложения',EXACT_SALES_UNAVAILABLE:'неполная история',INVALID_PRICE:'не удалось рассчитать цену'};
+ if(job?.universe&&!paused){
+  const u=job.universe;
+  return [progress,
+   u.incomplete.length?'Без полной истории продаж — '+u.incomplete.join(', ')+'.':null,
+   u.missing.length?'История есть, нет полного списка моделей — '+u.missing.join(', ')+'.':null,
+   job.phase==='quotes'?`За неделю продажи были у ${u.traded} моделей. К расчёту отобрано ${u.eligible}. Остальные запросы нужны для наблюдения за прежними ставками.`:null,
+   job.notify?'Итог пришлю после завершения. Реальные ставки не меняются.':'Проверка идёт автоматически. Реальные ставки не меняются.'
+  ].filter(Boolean).join('\n').slice(0,3950);
+ }
  const rejected=Object.entries(state?.rejections||{}).map(([reason,n])=>`${reasons[reason]??'другие ограничения'} — ${n}`);
  return [paused?'Наблюдения на паузе.':progress,job&&state?'Ниже результат предыдущего обхода.':null,paperText(state),
   universeText(state?.universe),
@@ -263,7 +275,12 @@ export async function handlePaper(update,deps){
     return true;
    }
   }
-  await deps.send(await paperReport(deps.store));
+  const result=await paperReport(deps.store);
+  if(result.length>4000){
+   const end=result.lastIndexOf('\n',3850);
+   await deps.send(result.slice(0,end));
+   await deps.send(result.slice(end+1));
+  }else await deps.send(result);
  }catch{await deps.send('Сейчас виртуальный отчёт недоступен. Повторите /paper позже. Реальные ставки не менялись.');}
  return true;
 }

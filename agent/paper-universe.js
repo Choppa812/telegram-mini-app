@@ -129,12 +129,12 @@ export function universeStats(job,good){
 }
 export function universeText(u){
  if(!u)return '';
- const incomplete=[...u.incomplete,...u.missing];
  const stamp=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(new Date(u.startedAt));
  return [`Black · обход от ${stamp} МСК. История за неделю у ${u.complete} из ${u.total} коллекций.`,
   `Моделей проверено ${u.models}. С продажами Black — ${u.traded}, без них — ${u.models-u.traded}.`,
   `Детально проверено ${u.read} из ${u.eligible} сочетаний после отбора по сделкам. Ставку удалось рассчитать для ${u.accepted}.`,
-  incomplete.length?`Неполные данные у ${incomplete.length} коллекций. ${incomplete.slice(0,4).join(', ')}${incomplete.length>4?' и др.':''}`:null,
+  u.incomplete.length?'Без полной истории сделок — '+u.incomplete.join(', ')+'.':null,
+  u.missing.length?'Продажи проверены, список моделей неполный — '+u.missing.join(', ')+'.':null,
   'Источник — Gift Satellite. Цены предложений Telegram, Portals, MRKT и Onchain.',
  ].filter(Boolean).join('\n');
 }
