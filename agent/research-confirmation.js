@@ -28,10 +28,11 @@ export function confirmationText(run,now=Date.now()){
   'Кнопка «Подтвердить этот план» разрешает реальные покупки только на указанных площадках до указанных потолков. Перед записью проверю продажи, предложения и баланс.',
   `/confirmplan ${researchToken(run)}`,
  ].filter(Boolean).join('\n');
+ const legacyNote=run.fullCatalog?'Этот план рассчитан по прежним правилам. В нём нет ограничения покупки одной площадкой. Для нового расчёта нажмите «Запустить анализ» или дождитесь вечернего подбора.\n':'';
  const reserveNote=reserves===run.selected.length&&reserves>0?
   `Все позиции в резерве (${reserves} из ${reserves}). За неделю ни у одной модели не подтвердились и покупка по ставке, и подходящие продажи на той же площадке. Подтверждение разрешит автопокупку и для этих позиций.\n`:
   reserves?`В плане резервных позиций ${reserves}. Для них не подтверждена покупка и перепродажа на одной площадке по расчётной ставке.\n`:'';
- return `Проверить основания: /researchdetails 0–${researchPageCount(run)-1}.\n${reserveNote}Подтвердить этот план и выставить автобай:\n/confirmplan ${researchToken(run)}\nПеред применением рынок и баланс проверяются заново. Цены могут быть ниже указанных потолков; слабые сочетания не включаются.`;
+ return `${legacyNote}Проверить основания: /researchdetails 0–${researchPageCount(run)-1}.\n${reserveNote}Подтвердить этот план и выставить автобай:\n/confirmplan ${researchToken(run)}\nПеред применением рынок и баланс проверяются заново. Цены могут быть ниже указанных потолков; слабые сочетания не включаются.`;
 }
 export function confirmationKeyboard(run){
  return menuKeyboard(researchToken(run),researchPageCount(run));

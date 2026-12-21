@@ -38,6 +38,8 @@ test('a complete catalog run binds the displayed venue, costs, and type of evide
  assert.equal(run.selected[0].value.modelSupply,123);
  assert.match(researchDetails(run,0),/Portals/);
  assert.match(confirmationText(run),/реальные покупки/);
+ assert.doesNotMatch(confirmationText(run),/прежним правилам/);
+ assert.match(confirmationText({...run,valuationVersion:4,selected:[row]}),/прежним правилам/);
  for(const delta of [{market:'mrkt'},{watch:true},{sellFee:.05}]){
   const other=structuredClone(run);Object.assign(other.selected[0].value,delta);
   assert.notEqual(researchToken(run),researchToken(other));
