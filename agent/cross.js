@@ -3,12 +3,18 @@ export const LISTING_MARKETS = Object.freeze(['tg', 'portals', 'mrkt', 'onchain'
 export const isRetiredMarket = market => typeof market==='string' && market.toLowerCase()==='tonnel';
 import { fetchReadWithRetry } from './read-retry.js';
 
-export async function readCrossMarket(collection, key, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), backdrop = 'Black', model = '', {captureListings=false} = {}) {
+export async function readCrossMarket(collection, key, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), backdrop = 'Black', model = '', {captureListings=false,parallelBooks=false,oneBook} = {}) {
   if (typeof collection !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(collection) || !key) throw new Error('INVALID_CROSS_REQUEST');
   if (typeof backdrop !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(backdrop)) throw new Error('INVALID_BACKDROP');
   if (model && (typeof model !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(model))) throw new Error('INVALID_MODEL');
+  if(parallelBooks){
+    // Independent rate limits per marketplace. Each worker includes its
+    // cooldown before another query for the same venue is possible.
+    const all=await Promise.all(LISTING_MARKETS.map(name=>readCrossMarket(collection,key,fetcher,pause,backdrop,model,{captureListings,oneBook:name})));
+    return {ok:all.every(result=>result.ok),collection,backdrop,model,rows:all.flatMap(result=>result.rows),writesPerformed:0};
+  }
   const rows = [];
-  for (const market of LISTING_MARKETS) {
+  for (const market of LISTING_MARKETS.filter(m=>!oneBook||m===oneBook)) {
     const url = new URL(`${BASE}/search/${market}/${encodeURIComponent(collection)}`);
     url.searchParams.set('backdrops', backdrop);
     if (model) url.searchParams.set('models', model);

@@ -37,7 +37,7 @@ export function runtime(env = process.env, fetcher = fetch) {
     getPaperJob: async()=>decode(await redis('GET',prefix+'paper-job')),
     savePaperJob: job=>redis('SET',prefix+'paper-job',JSON.stringify(job),'EX',86400),
     paperSince: async()=>Number(await redis('GET',prefix+'paper-since')||0),
-    savePaperSlice: (id,index,data)=>redis('SET',prefix+'paper-slice:'+id+':'+index,JSON.stringify(data),'EX',10800),
+    savePaperSlice: (id,index,data)=>redis('SET',prefix+'paper-slice:'+id+':'+index,JSON.stringify(data),'EX',25200),
     readPaperSlices: async(id,count)=>{
       const result=[];
       for(let i=0;i<count;i+=10){

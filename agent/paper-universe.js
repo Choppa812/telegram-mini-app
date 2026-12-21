@@ -1,0 +1,139 @@
+// Read-only universe for paper trading. A provider listing never creates a
+// financial instruction, and the owner-approved portfolio is not read or saved.
+import {paperCollection,paperCollections} from './paper-catalog.js';
+import {paperPriority,paperRank} from './paper-selection.js';
+import {giftKey,venueLabel} from './value-policy.js';
+import {giftSerial} from './value-strategy.js';
+
+const exact=({collection,model})=>({collection,model,backdrop:'Black'});
+export const fullLifetime=6*3600000;
+export function beginUniverse(){
+ return {names:[],index:0,models:0,traded:0,peers:{},shortlist:[],incomplete:[],missing:[],pages:0,attempts:0};
+}
+
+function mergeRows(first,more){
+ const groups=new Map();
+ for(const r of [...(first||[]),...more]){
+  if(!r?.model||r.backdrop!=='Black'||!Array.isArray(r.sales))continue;
+  const prev=groups.get(r.model);
+  if(prev)prev.sales.push(...r.sales);
+  else groups.set(r.model,{...r,sales:[...r.sales]});
+ }
+ return [...groups.values()];
+}
+
+function addCollection(u,rows,capital,now){
+ u.models+=rows.length;
+ const medians=[];
+ for(const r of rows){
+  if(!r.sales.length)continue;
+  u.traded++;
+  const known=new Map();
+  for(const s of r.sales){
+   const id=giftSerial(s)?.replace(/^.*-(\d+)$/,'serial:$1');
+   const p=Number(s.normalizedPrice);
+   if(id&&Number.isFinite(p)&&p>0&&!known.has(id))known.set(id,p);
+  }
+  const prices=[...known.values()].sort((a,b)=>a-b);
+  if(prices.length>=3)medians.push([r.model,prices[Math.floor((prices.length-1)/2)]]);
+  const priority=paperPriority(r,capital,now);
+  if(priority>0&&Number.isFinite(priority))u.shortlist.push({...exact(r),priority,modelSupply:r.modelSupply??null});
+ }
+ if(medians.length)u.peers[u.names[u.index]]=medians;
+}
+
+// Each continuation is pinned to one collection/page and only appends after
+// successful reads. An incomplete collection does not get counted as zero.
+export async function scanUniverse(job,{key,clock=Date.now,collections=paperCollections,collection=paperCollection}){
+ const u=job.universe;
+ if(!u.names.length){
+  u.names=await collections(key);
+  if(!u.names.length)throw Error('PAPER_NO_CATALOG');
+ }
+ const name=u.names[u.index];
+ u.asOf??=clock();
+ let result;
+ try{
+  result=await collection(name,key,{now:u.asOf,cursor:u.cursor});
+  if(!Array.isArray(result.models)||(!result.complete&&!result.cursor))throw Error('PAPER_INCOMPLETE_PAGE');
+ }catch(error){
+  result=null;
+  u.lastError=/^[A-Z_0-9]{3,48}$/.test(error.message)?error.message:'READ_ERROR';
+  if(++u.attempts<3)return;
+  u.incomplete.push(name);
+ }
+ if(result){
+  u.pages+=result.pages;
+  u.partial=mergeRows(u.partial,result.models);
+  u.attempts=0;
+  if(!result.complete){u.cursor=result.cursor;return;}
+  if(result.modelsComplete===false)u.missing.push(name);
+  addCollection(u,u.partial,job.capital,u.asOf);
+ }
+ delete u.partial;delete u.cursor;delete u.asOf;
+ u.attempts=0;
+ u.index++;
+ if(u.index<u.names.length)return;
+ const observers=new Map(job.targets.map(r=>[giftKey(r),{...exact(r),observe:true}]));
+ for(const r of u.shortlist.sort((a,b)=>b.priority-a.priority||giftKey(a).localeCompare(giftKey(b)))){
+  const id=giftKey(r);
+  observers.set(id,{...observers.get(id),...exact(r),evaluate:true,modelSupply:r.modelSupply});
+ }
+ job.targets=[...observers.values()];
+ u.eligible=u.shortlist.length;
+ delete u.shortlist;
+ job.phase='quotes';
+ job.index=0;
+}
+
+export function evidenceFor(job,target){
+ const peers=job.universe?.peers?.[target.collection]||[];
+ return {modelSupply:target.modelSupply,peerMedians:peers.filter(([m])=>m!==target.model).map(([,p])=>p)};
+}
+
+export function allocateStudy(candidates,slotCount,book){
+ const open=new Set(book.open.map(giftKey));
+ const busy=new Set(book.open.map(p=>String(p.slot)));
+ let chill=book.open.filter(p=>p.collection==='Chill Flame').length;
+ const ordered=paperRank(candidates.filter(r=>!open.has(giftKey(r))),candidates.length);
+ const free=Array.from({length:slotCount},(_,i)=>String(i+1)).filter(id=>!busy.has(id));
+ const result=[];
+ for(const r of ordered){
+  if(!free.length||result.length+book.open.length>=slotCount)break;
+  if(r.collection==='Chill Flame'&&++chill>3)continue;
+  if(r.backdrop!=='Black'||!r.value?.paperOnly)continue;
+  result.push({...exact(r),...r.value,slot:free.shift()});
+ }
+ return result;
+}
+
+export function universeStats(job,good){
+ const u=job.universe;
+ const eligible=job.targets.filter(r=>r.evaluate).length;
+ return {startedAt:job.startedAt,total:u.names.length,complete:u.names.length-u.incomplete.length,
+   missing:u.missing,incomplete:u.incomplete,models:u.models,traded:u.traded,pages:u.pages,
+   eligible,read:good.filter(s=>s.evaluated).length,accepted:good.filter(s=>s.candidate).length,slots:job.slotCount};
+}
+export function universeText(u){
+ if(!u)return '';
+ const incomplete=[...u.incomplete,...u.missing];
+ const stamp=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(new Date(u.startedAt));
+ return [`Black · обход от ${stamp} МСК. История за неделю у ${u.complete} из ${u.total} коллекций.`,
+  `Моделей проверено ${u.models}. С продажами Black — ${u.traded}, без них — ${u.models-u.traded}.`,
+  `Детально проверено ${u.read} из ${u.eligible} сочетаний после отбора по сделкам. Ставку удалось рассчитать для ${u.accepted}.`,
+  incomplete.length?`Неполные данные у ${incomplete.length} коллекций. ${incomplete.slice(0,4).join(', ')}${incomplete.length>4?' и др.':''}`:null,
+  'Источник — Gift Satellite. Цены предложений Telegram, Portals, MRKT и Onchain.',
+ ].filter(Boolean).join('\n');
+}
+
+export function paperPlanText(state){
+ if(!state)return 'Дождитесь первого виртуального подбора.';
+ const book=state.proposed, rows=[...book.signals,...book.open].sort((a,b)=>Number(a.slot)-Number(b.slot));
+ const slots=state.universe?.slots;
+ return [`Виртуальные ставки · Black · ${rows.length}${slots?'/'+slots:''}`,universeText(state.universe),
+  'Лимит покупки → цель продажи, TON. Только симуляция.',
+  ...rows.map(r=>`${r.slot}. ${r.collection} / ${r.model} · ${venueLabel(r.market)} · ${r.price.toFixed(2)} → ${r.exit.toFixed(2)}${r.entryAt?' · куплен условно':r.tier==='reserve'?' · тест':r.watch?' · резерв':''}`),
+  slots&&slots>rows.length?`Свободно ${slots-rows.length}. Недостаточно подтверждений для остальных ставок.`:null,
+  'Тест — меньше независимых сделок. В резерве не подтверждён повторный спрос после дешёвых продаж. Реальные ставки не менялись.',
+ ].filter(Boolean).join('\n');
+}

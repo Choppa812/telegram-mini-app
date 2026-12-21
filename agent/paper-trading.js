@@ -39,7 +39,7 @@ function signal(row, now) {
   const exit=amount(row.exit??(Math.ceil((cost+1.5*NANO)/(1-sellFee)/(NANO/100))/100));
   if (!(exit>0) || !Number.isSafeInteger(cost)) return null;
   return {...target,slot,price:limit/NANO,exit:exit/NANO,buyFee,sellFee,transfer:fixed/NANO,
-    delayHours,watch:row.watch===true,paperOnly:row.paperOnly===true,armedAt:now};
+    delayHours,watch:row.watch===true,paperOnly:row.paperOnly===true,tier:row.tier,armedAt:now};
 }
 
 function wallet(cashNano) {
@@ -183,7 +183,7 @@ export function advancePaper(state,{id,now,balance,baseline,proposed,listings=[]
     }
   }
   replaceSignals(next.baseline,baseline,now);
-  replaceSignals(next.proposed,proposed,now);
+  replaceSignals(next.proposed,typeof proposed==='function'?proposed(next.proposed):proposed,now);
   next.through={};
   for(const [index,book] of books.entries()){
     book.cashNano+=pending[index];
@@ -221,11 +221,13 @@ function bookText(book,title,now){
   const stale=book.open.filter(row=>now-row.entryAt>3*DAY).length;
   const count=book.closed+book.open.length;
   const watch=slotCount(book.signals.filter(row=>row.watch));
-  const extended=slotCount(book.signals.filter(row=>row.paperOnly));
+  const extended=slotCount(book.signals.filter(row=>row.tier==='extended'||!row.tier&&row.paperOnly));
+  const trial=slotCount(book.signals.filter(row=>row.tier==='reserve'));
   return [
     title,
     `Активных слотов ${slotCount(book.signals)}${watch?' (из них в резерве '+watch+')':''}. Покупок ${count}, открыто ${book.open.length}, закрыто ${book.closed}.`,
     extended?`Из них по расширенной истории ${extended}. Только для симуляции, минимум 4 разных номера за неделю и 8 за месяц.`:null,
+    trial?`Тестовых ставок ${trial}. У них меньше подтверждений спроса. В реальный план их переносить нельзя.`:null,
     `Свободно ${money(book.cashNano)} TON, в подарках по себестоимости ${money(locked)} TON.`,
     count?`Закрыто за 24 ч — ${book.withinDay}, за 72 ч — ${book.withinThreeDays}. Открыты дольше 72 ч — ${stale}.`:null,
     book.closed?`Расчётный результат закрытых сделок ${money(book.profitNano)} TON. Среднее время до закрытия ${duration(book.totalHoldMs/book.closed)}.`:null,
@@ -253,7 +255,7 @@ export function paperText(state){
     '',...bookText(baseline,'Действующие ставки · симуляция',lastAt),
     '',...bookText(proposed,'Новая стратегия · симуляция',lastAt),
     ...(top.size?['','Среди активных ставок новой стратегии',
-      ...[...top.values()].slice(0,3).map(row=>`• ${name(row)} до ${num.format(row.price)} TON${row.watch?' · резерв':''}${row.paperOnly?' · 30 дней':''}`)]:
+      ...[...top.values()].slice(0,3).map(row=>`• ${name(row)} до ${num.format(row.price)} TON${row.tier==='reserve'?' · тест':row.watch?' · резерв':''}${row.tier==='extended'?' · 30 дней':''}`)]:
       ['',proposed.open.length?'Ждём подтверждения спроса на открытые позиции.':'Нет активных виртуальных ставок новой стратегии.']),
     '',
     state.iterations===1?'Первый срез задаёт ставки. История до старта не используется для исполнения.':

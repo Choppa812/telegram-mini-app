@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {handlePaper,processPaperStep,startPaper} from './paper-runner.js';
+import {paperPlanText,allocateStudy} from './paper-universe.js';
+import {menuKeyboard} from './bot-menu.js';
+
+const now=Date.now();
+function setup(slots=32){
+ let job,state,paused=false;
+ const queue=[],out=[],data=[],paths=[];
+ const store={getPaperJob:async()=>structuredClone(job),savePaperJob:async j=>{job=structuredClone(j);},
+  getPaper:async()=>state,getResearchRun:async()=>null,paperSince:async()=>0,isPaused:async()=>paused,
+  acquirePaperLease:async()=>1,releasePaperLease:async()=>{},savePaperSlice:async(id,i,d)=>{data[i]=d;},
+  readPaperSlices:async()=>data,finishPaper:async s=>{state=s;job=null;return 1;}};
+ const reader=async path=>{
+  paths.push(path);
+  return {ok:true,data:path==='/user/me'?{tonBalance:100,isAutobuyEnabled:true}:Array.from({length:slots},(_,i)=>({_id:String(i)}))};
+ };
+ const sales=(collection,model)=>[1,35,110,220].map((h,i)=>({market:'portals',slug:collection+'-'+(i+1),normalizedPrice:50,
+  soldAt:new Date(now-h*3600000).toISOString(),collectionName:collection,modelName:model,backdropName:'Black'}));
+ const deps={store,reader,ownerId:'1',clock:()=>now,now,enqueue:async(topic,msg)=>{assert.equal(msg.kind,'paper');queue.push(msg);},
+  send:async text=>{out.push(text);},collections:async()=>Array.from({length:40},(_,i)=>'Example'+i),
+  collection:async(collection,key,{cursor})=>({complete:!!cursor,cursor:cursor?undefined:{page:1},modelsComplete:true,pages:1,
+   models:[{collection,model:'Winter',backdrop:'Black',sales:sales(collection,'Winter').slice(cursor?1:0,cursor?3:1)},
+    ...cursor?[]:[{collection,model:'Summer',backdrop:'Black',sales:[]}]]}),
+  variantReader:async (c,m)=>({ok:true,complete:true,historyDays:30,sales:sales(c,m).slice(0,3),valueSales:sales(c,m)}),
+  marketReader:async(c,key,fetcher,wait,b,m)=>({ok:true,collection:c,model:m,backdrop:b,rows:['tg','mrkt','onchain','portals'].map(market=>({
+     market,observedAt:now,count:2,floor:50,distinctNearFloor:2,listings:[{number:98,price:50},{number:99,price:50}]}))})};
+ return {queue,out,data,paths,deps,state:()=>state,pause:()=>{paused=true;}};
+}
+const command=(text,id=1)=>({update_id:1,message:{text,chat:{type:'private',id:1},from:{id}}});
+test('full paper selection traverses every collection and model including empty ones, without needing a live plan',async()=>{
+ const t=setup();
+ assert.equal(await handlePaper(command('/paperall',2),t.deps),false);
+ assert.equal(t.queue.length,0);
+ await handlePaper(command('/paperall'),t.deps);
+ const first=t.queue[0];
+ for(let i=0;t.queue.length&&i<80;i++)await processPaperStep(t.queue.shift(),t.deps);
+ await processPaperStep(first,t.deps);
+ const state=t.state();
+ assert.deepEqual(t.paths,['/user/me','/user/subscriptions']);
+ assert.deepEqual([state.universe.models,state.universe.traded,state.universe.read,state.universe.accepted],[80,40,40,40]);
+ assert.equal(state.proposed.signals.length,32);
+ assert.equal(state.proposed.open.length,0);
+ assert.equal(state.proposed.cashNano,100e9);
+ assert.equal(t.out.length,2);
+ assert.match(t.out.at(-1),/Занято 32 из 32/);
+ assert.equal(menuKeyboard().keyboard.flat().some(b=>b.text==='Виртуальные ставки'),true);
+ await handlePaper(command('Виртуальные ставки'),t.deps);
+ assert.match(t.out.at(-1),/32\. Example/);
+ assert.match(paperPlanText(state),/без них — 40/);
+ assert.equal(t.queue.length,0);
+});
+test('allocation keeps occupied slots, removes duplicates and counts held Chill Flame against the maximum',()=>{
+ const make=(collection,model)=>({collection,model,backdrop:'Black',value:{tier:'reserve',score:4,paperOnly:true,market:'portals',price:5,exit:10,week:5}});
+ const held={...make('Chill Flame','held'),slot:'2'};
+ const rows=[held,...[1,2,3,4].map(m=>make('Chill Flame',String(m))),make('Gift','one'),make('Gift','two')];
+ const picked=allocateStudy(rows,4,{open:[held]});
+ assert.deepEqual(picked.map(s=>s.slot),['1','3','4']);
+ assert.equal(picked.filter(s=>s.collection==='Chill Flame').length,2);
+ assert.ok(!picked.some(s=>s.model==='held'));
+});
+test('pause during discovery stops the queue with no result or notification',async()=>{
+ const t=setup();await startPaper({...t.deps,source:'catalog'});t.pause();
+ await processPaperStep(t.queue.shift(),t.deps);
+ assert.equal(t.queue.length,0);assert.equal(t.out.length,0);assert.equal(t.state(),undefined);
+});
