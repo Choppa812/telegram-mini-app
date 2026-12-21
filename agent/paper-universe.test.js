@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {handlePaper,processPaperStep,startPaper} from './paper-runner.js';
-import {paperPlanText,allocateStudy,updateDiscovery} from './paper-universe.js';
+import {paperPlanText,allocateStudy,updateDiscovery,auditInventory} from './paper-universe.js';
 import {menuKeyboard} from './bot-menu.js';
 
 const now=Date.now();
@@ -29,6 +29,20 @@ function setup(slots=32){
  return {queue,out,data,paths,deps,state:()=>state,pause:()=>{paused=true;}};
 }
 const command=(text,id=1)=>({update_id:1,message:{text,chat:{type:'private',id:1},from:{id}}});
+test('only an exact public gift ID with no upgrade resolves a missing catalogue, without sharing secrets',async()=>{
+ const names=['A','B','C'], ids=['1234567891111111111','1234567891111111112','1234567891111111113'];
+ const u={missing:names};
+ const result=await auditInventory(u,{key:'test-private-key',
+  reader:async()=>({ok:true,data:names.map((name,i)=>({name,telegramId:ids[i]}))}),
+  publicFetch:async(url,options)=>{
+   assert.equal(url,'https://api.changes.tg/dates');assert.equal(options.headers,undefined);
+   assert.doesNotMatch(JSON.stringify(options),/test-private-key/);
+   return {ok:true,json:async()=>[{id:ids[0],upgradable:false,upgradableAt:null},{id:ids[1],upgradable:true}]};
+  }});
+ assert.deepEqual(result.ordinary,['A']);
+ assert.deepEqual(result.missing,['B','C']);
+ assert.deepEqual(u.missing,names);
+});
 test('catalog migration keeps verified names and schedules missed names exactly once',()=>{
  const u={index:3,incomplete:['A','C'],names:['A','B','C','D','E'],models:42,cursor:{page:30}};
  updateDiscovery(u);updateDiscovery(u);

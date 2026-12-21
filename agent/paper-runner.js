@@ -6,7 +6,7 @@ import {readSatellite} from './satellite.js';
 import {BUY_MARKETS,marketName} from './opportunities.js';
 import {VALUE_VERSION,giftKey,selectValue,priceContext,valuePick,venueCosts} from './value-policy.js';
 import {paperPick} from './paper-selection.js';
-import {allocateStudy,beginUniverse,evidenceFor,fullLifetime,paperPlanText,scanUniverse,universeStats,universeText,updateDiscovery} from './paper-universe.js';
+import {allocateStudy,auditInventory,auditText,beginUniverse,evidenceFor,fullLifetime,paperPlanText,scanUniverse,universeStats,universeText,updateDiscovery} from './paper-universe.js';
 
 const DAY=86400000;
 const STUDY=2;
@@ -218,7 +218,7 @@ export async function processPaperStep(message,deps){
  }
 }
 
-export async function paperReport(store,now=Date.now()){
+export async function paperReport(store,now=Date.now(),deps={}){
  const [state,job,paused]=await Promise.all([store.getPaper(),store.getPaperJob(),store.isPaused()]);
  const progress=job?.failed?'Нет полных данных рынка. Пропустил этот срез, повторю по расписанию.':
   job?now-job.startedAt>fullLifetime?'Сбор прервался. Повторю по расписанию.':
@@ -229,17 +229,24 @@ export async function paperReport(store,now=Date.now()){
    NO_SUPPORTED_VENUE:'на одной площадке не совпали спрос, цены и расходы',NO_VERIFIED_VENUE:'нет допустимой ставки',
    EXACT_MARKET_UNAVAILABLE:'неполные предложения',EXACT_SALES_UNAVAILABLE:'неполная история',INVALID_PRICE:'не удалось рассчитать цену'};
  if(job?.universe&&!paused){
-  const u=job.universe;
+  const u=await auditInventory(job.universe,deps);
+  let preview;
+  if(job.phase==='quotes'&&job.index>0&&store.readPaperSlices){
+   try{
+    const data=await store.readPaperSlices(job.id,job.index);
+    const ranked=allocateStudy(data.flatMap(s=>s?.candidate?[s.candidate]:[]),job.slotCount,state?.proposed??{open:[]});
+    preview=`Предварительно подходят ${ranked.length} из ${job.slotCount} ставок. Итоговый состав определю после проверки всех кандидатов.`;
+   }catch{}
+  }
   return [progress,
-   u.incomplete.length?'Без полной истории продаж — '+u.incomplete.join(', ')+'.':null,
-   u.missing.length?'История есть, нет полного списка моделей — '+u.missing.join(', ')+'.':null,
+   auditText(u),preview,
    job.phase==='quotes'?`За неделю продажи были у ${u.traded} моделей. К расчёту отобрано ${u.eligible}. Остальные запросы нужны для наблюдения за прежними ставками.`:null,
    job.notify?'Итог пришлю после завершения. Реальные ставки не меняются.':'Проверка идёт автоматически. Реальные ставки не меняются.'
   ].filter(Boolean).join('\n').slice(0,3950);
  }
  const rejected=Object.entries(state?.rejections||{}).map(([reason,n])=>`${reasons[reason]??'другие ограничения'} — ${n}`);
  return [paused?'Наблюдения на паузе.':progress,job&&state?'Ниже результат предыдущего обхода.':null,paperText(state),
-  universeText(state?.universe),
+  universeText(paused?state?.universe:await auditInventory(state?.universe,deps)),
   state?.coverage?`Полные данные по ${state.coverage.checked} из ${state.coverage.total} сочетаний последнего среза.`:null,
   rejected.length?'Причины отсева при последнем подборе\n'+rejected.join('\n'):null,
   state&&!state.fromValueScan?'Сравнение по прежней подборке и действующим слотам.':null,
@@ -257,7 +264,9 @@ export async function handlePaper(update,deps){
  if(!['/paper','/paperstart','/paperall','/paperplan','Виртуальная торговля','Виртуальные ставки'].includes(text))return false;
  try{
   if(text==='/paperplan'||text==='Виртуальные ставки'){
-   const plan=paperPlanText(await deps.store.getPaper());
+   const snapshot=await deps.store.getPaper();
+   const plan=paperPlanText(snapshot?.universe&&!await deps.store.isPaused()?
+    {...snapshot,universe:await auditInventory(snapshot.universe,deps)}:snapshot);
    let part='';
    for(const line of plan.split('\n')){
     if(part.length+line.length>3850){await deps.send(part);part='';}
@@ -275,7 +284,7 @@ export async function handlePaper(update,deps){
     return true;
    }
   }
-  const result=await paperReport(deps.store);
+  const result=await paperReport(deps.store,Date.now(),deps);
   if(result.length>4000){
    const end=result.lastIndexOf('\n',3850);
    await deps.send(result.slice(0,end));

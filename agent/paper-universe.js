@@ -4,9 +4,36 @@ import {paperCollection,paperCollections} from './paper-catalog.js';
 import {paperPriority,paperRank} from './paper-selection.js';
 import {giftKey,venueLabel} from './value-policy.js';
 import {giftSerial} from './value-strategy.js';
+import {readSatellite} from './satellite.js';
 
 const exact=({collection,model})=>({collection,model,backdrop:'Black'});
 export const fullLifetime=6*3600000;
+
+// An empty dictionary can also mean that a base gift cannot be upgraded.
+// The public reference receives no credentials, gift IDs or portfolio data.
+// This only annotates the owner's report and cannot exclude a trade.
+export async function auditInventory(u,{key,reader=readSatellite,publicFetch=fetch}={}){
+ if(!key||!u?.missing?.length)return u;
+ try{
+  const [inventory,dates]=await Promise.all([
+   reader('/gift/collections',{},key,'token'),
+   publicFetch('https://api.changes.tg/dates',{method:'GET',redirect:'error',signal:AbortSignal.timeout(6000)})
+    .then(r=>r.ok?r.json():null).catch(()=>null)
+  ]);
+  if(!inventory.ok||!Array.isArray(inventory.data))return u;
+  const ids=new Map(inventory.data.filter(x=>typeof x?.telegramId==='string'&&/^\d{15,22}$/.test(x.telegramId)).map(x=>[x.name,x.telegramId]));
+  const inactive=new Set((Array.isArray(dates)?dates:[]).filter(x=>x?.upgradable===false&&x?.upgradableAt==null&&typeof x.id==='string').map(x=>x.id));
+  const ordinary=u.missing.filter(n=>inactive.has(ids.get(n)));
+  const missing=u.missing.filter(n=>!ordinary.includes(n));
+  return {...u,ordinary,missing,unmatched:missing.map(n=>ids.has(n)?n+' ('+ids.get(n)+')':n)};
+ }catch{return u;}
+}
+export function auditText(u){
+ return [u.incomplete.length?'Без полной истории сделок — '+u.incomplete.join(', ')+'.':null,
+  u.ordinary?.length?`Без доступного улучшения по справочнику Changes — ${u.ordinary.length}. ${u.ordinary.join(', ')}.`:null,
+  u.missing.length?'Продажи проверены, список моделей неполный — '+(u.unmatched??u.missing).join(', ')+'.':null
+ ].filter(Boolean).join('\n');
+}
 export function beginUniverse(){
  return {version:2,names:[],index:0,models:0,traded:0,peers:{},shortlist:[],incomplete:[],missing:[],pages:0,attempts:0};
 }
@@ -133,8 +160,7 @@ export function universeText(u){
  return [`Black · обход от ${stamp} МСК. История за неделю у ${u.complete} из ${u.total} коллекций.`,
   `Моделей проверено ${u.models}. С продажами Black — ${u.traded}, без них — ${u.models-u.traded}.`,
   `Детально проверено ${u.read} из ${u.eligible} сочетаний после отбора по сделкам. Ставку удалось рассчитать для ${u.accepted}.`,
-  u.incomplete.length?'Без полной истории сделок — '+u.incomplete.join(', ')+'.':null,
-  u.missing.length?'Продажи проверены, список моделей неполный — '+u.missing.join(', ')+'.':null,
+  auditText(u),
   'Источник — Gift Satellite. Цены предложений Telegram, Portals, MRKT и Onchain.',
  ].filter(Boolean).join('\n');
 }
