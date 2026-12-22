@@ -1,0 +1,154 @@
+// A partial proposal only adds to inactive subscriptions. It never inherits
+// an inactive order or assumes authority over a manually configured order.
+import {matchesPlan,sameGift} from './apply-status.js';
+import {BUY_MARKETS} from './opportunities.js';
+import {VALUE_VERSION,giftKey,supportsVenue,venueFlags} from './value-policy.js';
+
+const DAY=86400000;
+const validName=value=>typeof value==='string'&&value.trim().length>0;
+const positive=value=>Number.isFinite(value)&&value>0;
+const bySlot=(a,b)=>a.slot-b.slot;
+const byId=(a,b)=>a._id===b._id?0:a._id<b._id?-1:1;
+const flags=[...Object.values(BUY_MARKETS),'autobuyTonnel'];
+const fields=['_id','collectionName','modelNames','backdropNames','symbolNames','numberPattern',
+ 'portalsAutobuy','portalsAutobuyQuantity','portalsAutobuyMaxPrice',...flags];
+
+export const partialErrors=Object.freeze({
+ PARTIAL_RESEARCH_REQUIRED:'Нужен завершённый анализ Black с подходящими моделями.',
+ PARTIAL_RESEARCH_EXPIRED:'Данные частичного плана устарели. Запустите анализ заново.',
+ PARTIAL_SLOTS_CHANGED:'Состав или настройки слотов изменились после анализа. Запустите анализ заново.',
+ PARTIAL_INVALID_SLOTS:'Не удалось однозначно определить состояние всех слотов. Сверьте слоты.',
+ PARTIAL_PREVIOUS_PLAN:'Не удалось сверить прежний план с действующими ставками. Сверьте слоты.',
+ PARTIAL_DUPLICATE:'В плане повторяется одна и та же модель. Запустите анализ заново.',
+ BLACK_ONLY_PLAN_REQUIRED:'В частичном плане допустим только фон Black.',
+ COLLECTION_LIMIT:'Превышено ограничение в три активных слота Chill Flame.',
+ PAPER_ONLY:'Ставки из симуляции нельзя использовать для реальных покупок.',
+ INVALID_VALUE_TARGET:'Не подтверждены площадка, продажи или предельная цена. Нужен свежий анализ.',
+});
+
+export function isPartialResearch(run){
+ return run?.status==='insufficient'&&run.fullCatalog===true&&run.scope==='Black'&&
+  run.valuationVersion===VALUE_VERSION&&run.collectionCaps?.['Chill Flame']===3&&
+  Number.isSafeInteger(run.slotTarget)&&Array.isArray(run.selected)&&
+  run.selected.length>0&&run.selected.length<run.slotTarget;
+}
+
+// Keep a strict, stable fingerprint of trading fields, not display names,
+// notification settings or provider timestamps. Null and absent differ.
+export function partialSlotSnapshot(slot){
+ return Object.fromEntries(fields.filter(k=>slot[k]!==undefined)
+  .map(k=>[k,Array.isArray(slot[k])?[...slot[k]]:slot[k]]));
+}
+export function samePartialSlot(a,b){
+ return validName(a?._id)&&a._id===b?._id&&
+  JSON.stringify(partialSlotSnapshot(a))===JSON.stringify(partialSlotSnapshot(b));
+}
+export function partialSlotKey(slots){
+ if(!Array.isArray(slots)||slots.some(s=>!validName(s?._id)||typeof s.portalsAutobuy!=='boolean')||
+    new Set(slots.map(s=>s._id)).size!==slots.length)throw Error('PARTIAL_INVALID_SLOTS');
+ return JSON.stringify(slots.map(partialSlotSnapshot).sort(byId));
+}
+
+export const unfilteredPartial=s=>(s.symbolNames==null||Array.isArray(s.symbolNames)&&!s.symbolNames.length)&&
+ (s.numberPattern==null||s.numberPattern==='');
+export function isPartialFree(s){
+ return s?.portalsAutobuy===false&&unfilteredPartial(s)&&
+  (s.portalsAutobuyQuantity==null||[0,1].includes(s.portalsAutobuyQuantity));
+}
+
+function validateResearch(run,now){
+ if(!isPartialResearch(run))throw Error('PARTIAL_RESEARCH_REQUIRED');
+ const fresh=t=>Number.isFinite(t)&&t<=now&&now-t<=DAY;
+ if(!Number.isFinite(now)||!fresh(run.finishedAt)||run.selected.some(r=>!fresh(r?.checkedAt)))
+  throw Error('PARTIAL_RESEARCH_EXPIRED');
+ const seen=new Set();
+ for(const r of run.selected){
+  if(r.backdrop!=='Black')throw Error('BLACK_ONLY_PLAN_REQUIRED');
+  if(r.paperOnly||r.value?.paperOnly)throw Error('PAPER_ONLY');
+  if(!validName(r.collection)||!validName(r.model)||!supportsVenue(r.value?.market)||
+     !positive(r.ceiling)||!positive(r.value.price)||r.ceiling>r.value.price||
+     !Number.isSafeInteger(r.value.day)||!Number.isSafeInteger(r.value.week)||
+     r.value.day<2||r.value.week<8||r.value.day>r.value.week)throw Error('INVALID_VALUE_TARGET');
+  if(seen.has(giftKey(r)))throw Error('PARTIAL_DUPLICATE');
+  seen.add(giftKey(r));
+ }
+}
+
+// A subscription for every model or multiple filters may also buy the gift.
+// Never add an overlapping bid, even when that subscription is unmanaged.
+const includes=(values,name)=>!Array.isArray(values)||!values.length||values.includes(name);
+export const overlapsPartial=(s,r)=>s.collectionName===r.collection&&includes(s.modelNames,r.model)&&includes(s.backdropNames,r.backdrop??'Black');
+function activeRules(previous){
+ const result=new Map();
+ if(!previous)return result;
+ if(!['completed','blocked'].includes(previous.status)||!Array.isArray(previous.rows))throw Error('PARTIAL_PREVIOUS_PLAN');
+ for(const row of previous.rows){
+  if(!validName(row?.subscriptionId)||result.has(row.subscriptionId))throw Error('PARTIAL_PREVIOUS_PLAN');
+  if(row.paperOnly||row.value?.paperOnly)throw Error('PAPER_ONLY');
+  result.set(row.subscriptionId,row);
+ }
+ return result;
+}
+
+export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
+ validateResearch(run,now);
+ if(partialSlotKey(run.slots)!==partialSlotKey(slots)||run.slots.length!==run.slotTarget)
+  throw Error('PARTIAL_SLOTS_CHANGED');
+ // The preview numbers follow the analysis snapshot, even after an API
+ // reordering. Writes use subscriptionId exclusively.
+ const number=new Map(run.slots.map((s,i)=>[s._id,i+1]));
+ const active=run.slots.filter(s=>s.portalsAutobuy);
+ let chill=active.filter(s=>s.collectionName==='Chill Flame').length;
+ if(chill>3)throw Error('COLLECTION_LIMIT');
+ const rules=activeRules(previous);
+ const retained=[],unmanaged=[],matched=[],skipped=[],pending=[];
+ for(const slot of active){
+  const old=rules.get(slot._id);
+  if(!old||old.partialSkipped===true||old.backdrop!=='Black'||!positive(old.ceiling)||!unfilteredPartial(slot)||
+     !matchesPlan(slot,old)||!flags.every(k=>typeof slot[k]==='boolean')||
+     old.partial&&(old.partialPrice!==Number(slot.portalsAutobuyMaxPrice)||flags.some(k=>slot[k]!==old.partialFlags?.[k]))){
+   unmanaged.push(number.get(slot._id));
+   continue;
+  }
+  if(old.pricing==='value'?!supportsVenue(old.venue):old.venue)throw Error('PARTIAL_PREVIOUS_PLAN');
+  retained.push({...old,slot:number.get(slot._id),preserveExisting:true,partial:true,
+    partialPrice:Number(slot.portalsAutobuyMaxPrice),
+    partialFlags:Object.fromEntries(flags.map(k=>[k,slot[k]])),replaces:partialSlotSnapshot(slot)});
+ }
+ const available=run.slots.filter(isPartialFree).sort((a,b)=>
+  Number(!!a.collectionName)-Number(!!b.collectionName)||byId(a,b));
+ const skip=(r,reason)=>skipped.push({collection:r.collection,model:r.model,reason});
+ for(const row of run.selected){
+  const existing=active.filter(s=>overlapsPartial(s,row));
+  if(existing.length){
+   const slot=existing[0];
+   if(existing.length===1&&unfilteredPartial(slot)&&matchesPlan(slot,row)&&slot[BUY_MARKETS[row.value.market]]===true)
+    matched.push(number.get(slot._id));
+   else skip(row,'ACTIVE_CONFLICT');
+   continue;
+  }
+  if(row.collection==='Chill Flame'&&chill>=3){skip(row,'COLLECTION_LIMIT');continue;}
+  if(pending.length>=available.length){skip(row,'NO_FREE_SLOT');continue;}
+  if(row.collection==='Chill Flame')chill++;
+  pending.push(row);
+ }
+ // Reserve exact inactive matches before consuming a free slot for another
+ // candidate. Ranking still determines which candidates fit a limited book.
+ const reserved=new Set();
+ const pairs=pending.map(row=>{
+  const slot=available.find(s=>!reserved.has(s._id)&&sameGift(s,row));
+  if(slot)reserved.add(slot._id);
+  return {row,slot};
+ });
+ const rest=available.filter(s=>!reserved.has(s._id));
+ const additions=pairs.map(({row,slot})=>{
+  slot??=rest.shift();
+  return {slot:number.get(slot._id),subscriptionId:slot._id,original:slot.collectionName,
+   collection:row.collection,model:row.model,backdrop:'Black',ceiling:row.ceiling,
+   minDay:2,minWeek:8,pricing:'value',venue:row.value.market,allowWatch:row.value.watch===true,
+   partial:true,manualActivation:true,preserveExisting:false,partialFlags:venueFlags(row.value.market),
+   replaces:partialSlotSnapshot(slot)};
+ }).sort(bySlot);
+ return {rows:[...retained,...additions].sort(bySlot),additions,retained,matched,skipped,unmanaged,
+  free:available.length-additions.length};
+}

@@ -46,6 +46,13 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
             step={checked:1,changed:0,skipped:1,details:[`#${row.slot} — площадка не ответила вовремя.`]};
           }
         }
+        // The bid lease still protects the published plan. Advance the price
+        // guard only after the provider has confirmed a write by re-reading.
+        if(plan?.partial&&row.partial&&step.changed){
+          if(step.disabled)row.partialSkipped=true;
+          else if(Number.isFinite(step.lastPrice)&&step.lastPrice>0)row.partialPrice=step.lastPrice;
+          await store.saveActiveResearchPlan(plan);
+        }
         state={...state,index:state.index+1,pendingWrite:false,checked:state.checked+step.checked,
           changed:state.changed+step.changed,skipped:state.skipped+step.skipped,
           details:[...state.details,...step.details],uncertain:[...(state.uncertain||[]),...(uncertain?[row.slot]:[])]};

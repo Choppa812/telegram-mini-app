@@ -3,7 +3,8 @@ import { readPositions } from './planning.js';
 import { assignResearchSlots } from './research-apply.js';
 import { blockedNotice } from './apply-status.js';
 import {venueLabel} from './value-policy.js';
-import { confirmationKeyboard, confirmationText, sameResearchSlots, slotTarget } from './research-confirmation.js';
+import { checkedPartial, confirmationKeyboard, confirmationText, mayConfirm, partialError, researchOptions, sameResearchSlots, slotTarget, summarizePartial } from './research-confirmation.js';
+import {isPartialResearch} from './partial-plan.js';
 import { evidenceLabel, researchText, researchDetails } from './portfolio-research.js';
 
 const money = value => value != null && Number.isFinite(Number(value))
@@ -41,11 +42,23 @@ export async function planView({store,key,page,reader=readSatellite,now=Date.now
   return {text:[notice,active.status==='blocked'?'Нажмите «Запустить анализ», чтобы собрать новую подборку.':null,
    page===undefined?researchText(run,{offerConfirmation:false}):researchDetails(run,page)].filter(Boolean).join('\n'),options:{}};
  }
- const canConfirm = run?.scope==='Black' && run.status==='completed' && run.selected?.length===slotTarget(run) &&
-  Number.isFinite(run.finishedAt) && run.finishedAt<=now && now-run.finishedAt<=86400000;
+ if(await store.isPaused?.())return {text:['Автонастройка на паузе. Подтверждение отключено.',
+  page===undefined?researchText(run,{offerConfirmation:false}):researchDetails(run,page)].join('\n'),options:{}};
+ if(isPartialResearch(run)){
+  const body=page===undefined?researchText(run,{offerConfirmation:false}):researchDetails(run,page);
+  if(!run.partialPreview||run.partialPreview.error)return {text:[body,confirmationText(run,now)].join('\n'),options:{}};
+  const current=await reader('/user/subscriptions',{},key,'token');
+  if(!current.ok||!Array.isArray(current.data))return {text:'Не удалось сверить слоты. Повторите «Посмотреть план».',options:{}};
+  try{
+   const summary=summarizePartial(checkedPartial(run,current.data,active,now));
+   if(JSON.stringify(summary)!==JSON.stringify(run.partialPreview))throw Error('PARTIAL_SLOTS_CHANGED');
+   return {text:[body,confirmationText(run,now)].join('\n'),options:researchOptions(run,now)};
+  }catch(error){return {text:partialError(error),options:{}};}
+ }
+ const canConfirm = run?.scope==='Black' && mayConfirm(run,now);
  const options = canConfirm ? {reply_markup:confirmationKeyboard(run)} : {};
  if(page!==undefined) return {text:researchDetails(run,page),options};
- if(!canConfirm) return {text:researchText(run),options};
+ if(!canConfirm) return {text:researchText(run,{offerConfirmation:false})+(run?.status==='completed'?'\nПодбор устарел. Запустите анализ заново.':''),options};
  const current = await reader('/user/subscriptions',{},key,'token');
  if(!current.ok||!Array.isArray(current.data)) {
   return {text:'Не удалось сверить текущие слоты. Попробуйте открыть план ещё раз.',options:{}};

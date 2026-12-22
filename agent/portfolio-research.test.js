@@ -4,9 +4,9 @@ import {researchCandidates,processResearchStep,rankResearch} from './portfolio-r
 
 test('a brief catalog lease conflict waits and runs only one history-only Black scan',async()=>{
  let leases=0,scans=0,waits=0;
- const run={id:'r',status:'discovering',fullCatalog:true,coverage:[],candidates:[],selected:[],index:0,discoveryIndex:0,balance:50};
+ const run={id:'r',status:'discovering',startedAt:Date.now(),fullCatalog:true,coverage:[],candidates:[],selected:[],index:0,discoveryIndex:0,balance:50};
  await processResearchStep({run:'r',discoveryIndex:0},{key:'test',send:async()=>{},wait:async()=>{waits++;},
-  store:{acquireCatalogLease:async()=>++leases===1?null:'token',releaseCatalogLease:async()=>{},getResearchRun:async()=>run,saveResearchRun:async()=>{}},
+  store:{acquireCatalogLease:async()=>++leases===1?null:'token',releaseCatalogLease:async()=>{},getResearchRun:async()=>run,saveResearchRun:async()=>{},isPaused:async()=>false},
   scan:async(_,opts)=>{scans++;assert.equal(opts.historyOnly,true);assert.equal(opts.backdrop,'Black');return {catalogTotal:1,collections:[{complete:true,collection:'One',combinations:[]}]};}});
  assert.deepEqual([waits,scans,run.coverage.length],[1,1,1]);
 });
@@ -130,7 +130,7 @@ test('research revision waits for a safe checkpoint instead of racing the runnin
  const {startResearch}=await import('./portfolio-research.js');let claims=0,waits=0,enqueued=0;
  const run={scope:'Black',status:'running',id:'r',index:0,candidates:[],selected:[],collectionCaps:{'Chill Flame':3}};
  const text=await startResearch({key:'test',wait:async()=>{waits++;},enqueue:async()=>{enqueued++;},store:{acquireCatalogLease:async()=>++claims<3?null:'lease',releaseCatalogLease:async token=>assert.equal(token,'lease'),getResearchRun:async()=>run}});
- assert.equal(waits,2);assert.equal(enqueued,1);assert.match(text,/running/);
+ assert.equal(waits,2);assert.equal(enqueued,1);assert.match(text,/сверяю цены и продажи/);
 });
 
 test('proposal audit caps bids by live listing economics without touching active orders',async()=>{
@@ -138,5 +138,5 @@ test('proposal audit caps bids by live listing economics without touching active
  const rows=Array.from({length:28},(_,i)=>({collection:'Gift',model:'Model '+i,backdrop:'Black',ceiling:i===0?10:19.5,checkedAt:123,history:{day:{count:3,q1:40},week:{count:12,q1:40,median:40}},market:{rows:[{floor:20}]}}));
  const old={id:'old',scope:'Black',status:'completed',index:28,candidates:rows,selected:rows,rejected:[],collectionCaps:{'Chill Flame':3},discoveryIndex:46,discoveryTotal:132};let saved;
  const text=await startResearch({key:'test',audit:true,enqueue:async()=>{throw Error('must not enqueue');},store:{acquireCatalogLease:async()=>'lease',releaseCatalogLease:async()=>{},getResearchRun:async()=>old,saveResearchRun:async r=>{saved=r;},saveActiveResearchPlan:async()=>{throw Error('must not modify active plan');}}});
- assert.notEqual(saved.id,old.id);assert.equal(saved.selected.length,28);assert.equal(saved.selected[0].ceiling,10);assert.equal(saved.selected[1].ceiling,17.57);assert.equal(saved.selected[1].checkedAt,123);assert.match(text,/completed/);
+ assert.notEqual(saved.id,old.id);assert.equal(saved.selected.length,28);assert.equal(saved.selected[0].ceiling,10);assert.equal(saved.selected[1].ceiling,17.57);assert.equal(saved.selected[1].checkedAt,123);assert.equal(saved.status,'completed');assert.match(text,/полный план готов/);
 });

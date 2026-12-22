@@ -59,7 +59,8 @@ export async function applyStatus({store,key,reader=readSatellite}){
  }
  const extra=response.data.filter(s=>!plannedIds.has(s._id));
  const status={blocked:'остановлено',applying:'в процессе',completed:'завершено'}[plan.status]||'нет данных';
- return [`Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
+ return [plan.partial?`Применение частичного плана ${status}. Обработано новых ставок ${plan.index}/${plan.additions.length}. Сохранено прежних в плане — ${plan.retained}.`:
+  `Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
   `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
   ...(different.length?[`Включены с другими настройками — №${different.join(', ')}.`]:[]),
   ...(off.length?[`Выключены — №${off.join(', ')}.`]:[]),

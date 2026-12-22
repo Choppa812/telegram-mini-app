@@ -56,7 +56,7 @@ export async function handleCommand(update, { ownerId, store, send, checkApi, ma
   }
   if (!['/start', '/help', '/status', '/report', '/pause', '/resume', '/checkapi', '/market', '/floors', '/highfloors', '/inspect', '/fees', '/rank', '/blackday', '/blackscan', '/blackscan90', '/positions', '/models', '/marketsales', '/cross', '/variants', '/variant', '/variantcross', '/applyblack', '/apply28', '/applyall', '/applycompetitive', '/applyprestige', '/blackclean', '/catalogscan', '/catalogall', '/catalogreport', '/catalogreview', '/applyapproved', '/research28', '/researchstatus', '/applyresearch28', '/researchdiverse', '/applystatus', '/researchaudit', '/researchfill', '/researchall', '/researchdetails', '/researchretry', '/confirmplan'].includes(command)) return false;
   if(['/applyapproved','/applyblack','/apply28','/applyall','/applycompetitive','/applyprestige','/blackclean'].includes(command)&&await store.getActiveResearchPlan?.()){
-    await send('Для аккаунта опубликован новый полный портфель. Старые команды не применяются; /positions — текущие настройки, /applyresearch28 — продолжить применение полного плана.');
+    await send('Для аккаунта уже опубликован план. Старые команды отключены. Нажмите «Сверить слоты» для проверки текущих ставок.');
     return true;
   }
   if(command==='/applystatus'){
@@ -70,7 +70,7 @@ export async function handleCommand(update, { ownerId, store, send, checkApi, ma
  }catch{await send('Детали подбора недоступны. Слоты не менялись.');}
  }else if(command==='/applyresearch28'||command==='/confirmplan'){
  if(await store.isPaused())await send('Автонастройка на паузе.');
- else try{const token=command==='/confirmplan'?(m.text||'').trim().split(/\s+/)[1]:undefined; if(command==='/confirmplan'&&!/^[a-f0-9]{16}$/.test(token||''))await send('Используйте команду подтверждения из итогового отчёта: /researchstatus.');else await send(await applyResearch(token));}catch{await send('Применение не запущено: нужен завершённый свежий анализ на все текущие слоты либо восстановление доступа. Слоты не менялись.');}
+ else try{const token=command==='/confirmplan'?(m.text||'').trim().split(/\s+/)[1]:undefined; if(command==='/confirmplan'&&!/^[a-f0-9]{16}$/.test(token||''))await send('Откройте «Посмотреть план» и используйте кнопку подтверждения.');else await send(await applyResearch(token));}catch{await send('Не удалось подтвердить запуск. Нажмите «Сверить слоты», затем «Посмотреть план» для проверки состояния.');}
  }else if(command==='/research28'||command==='/researchstatus'||command==='/researchdiverse'||command==='/researchaudit'||command==='/researchfill'||command==='/researchall'||command==='/researchretry'){
  try{const report=command==='/researchstatus'?await researchStatus():await research28(command==='/researchdiverse',command==='/researchaudit',command==='/researchfill',command==='/researchall',command==='/researchretry');for(const part of splitTelegramText(report))await send(part);}catch(error){const code=/^(ACCOUNT_READ_FAILED|INVALID_BALANCE|RESEARCH_BUSY|STORE_UNAVAILABLE|STORE_COMMAND_FAILED|SATELLITE_CONFIGURATION_MISSING)$/.test(error.message)?error.message:'RESEARCH_UNAVAILABLE';await send('Подбор портфеля недоступен: '+code+'. Слоты не менялись.');}
  }else if(command==='/applyapproved'){

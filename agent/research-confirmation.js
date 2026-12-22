@@ -1,8 +1,72 @@
 import {createHash} from 'node:crypto';
 import {menuKeyboard} from './bot-menu.js';
+import {isPartialResearch,partialPlan,partialSlotKey,partialErrors} from './partial-plan.js';
+import {venueLabel,VALUE_VERSION} from './value-policy.js';
 
 export const slotTarget = run => run?.slotTarget ?? 28;
 export const researchPageCount = run => Math.ceil((run?.selected?.length||0)/7);
+
+// Keep the initial approval tied to both the published rules (including
+// owner-lowered caps) and the account configuration seen by this analysis.
+export function previousKey(plan){
+ return createHash('sha256').update(JSON.stringify([plan?.id,plan?.status,plan?.rows])).digest('hex');
+}
+export function freshResearch(run,now=Date.now()){
+ const recent=n=>Number.isFinite(n)&&n<=now&&now-n<=86400000;
+ return recent(run?.finishedAt)&&(run.valuationVersion!==VALUE_VERSION||
+   run.selected.every(row=>row.value&&!row.value.paperOnly&&!row.paperOnly&&recent(row.checkedAt)));
+}
+export function partialError(error){
+ return Object.hasOwn(partialErrors,error?.message)?partialErrors[error.message]:
+  'Не удалось безопасно сверить частичный план. Слоты не менялись. Запустите анализ заново.';
+}
+export function checkedPartial(run,slots,active,now=Date.now()){
+ if(!freshResearch(run,now))throw Error('PARTIAL_RESEARCH_EXPIRED');
+ if(run.previousKey!==previousKey(active))throw Error('PARTIAL_SLOTS_CHANGED');
+ return partialPlan(run,slots,active,now);
+}
+export function summarizePartial(result){
+ const {additions,matched,retained,unmanaged,skipped,free}=result;
+ return {additions:additions.map(({slot,subscriptionId,collection,model,venue,ceiling,allowWatch})=>
+  ({slot,subscriptionId,collection,model,venue,ceiling,allowWatch})),matched,skipped,free,
+  active:retained.length+unmanaged.length,unmanaged:unmanaged.length};
+}
+export function attachPartialPreview(run,active){
+ delete run.partialPreview;
+ if(!isPartialResearch(run))return;
+ try{run.partialPreview=summarizePartial(checkedPartial(run,run.slots,active));}
+ catch(error){run.partialPreview={error:partialError(error)};}
+}
+export function mayConfirm(run,now=Date.now()){
+ if(!run||!freshResearch(run,now))return false;
+ return run.status==='completed'&&run.selected?.length===slotTarget(run)||
+   isPartialResearch(run)&&!!run.partialPreview?.additions?.length;
+}
+export function researchOptions(run,now=Date.now()){
+ if(mayConfirm(run,now))return {reply_markup:confirmationKeyboard(run)};
+ if(isPartialResearch(run))return {reply_markup:menuKeyboard(null,researchPageCount(run))};
+ return {};
+}
+
+function partialText(run,now){
+ const p=run.partialPreview;
+ if(!freshResearch(run,now))return 'Расчёты устарели. Нажмите «Запустить анализ». Слоты не менялись.';
+ if(!p||p.error)return p?.error||'Для частичного подтверждения нужен свежий расчёт. Нажмите «Запустить анализ».';
+ const reasons={ACTIVE_CONFLICT:'уже есть активная ставка с другими условиями',COLLECTION_LIMIT:'достигнут лимит Chill Flame',NO_FREE_SLOT:'нет свободного слота'};
+ const lines=[
+  `Частичный план Black. Новых ставок — ${p.additions.length}. Действующих без изменений — ${p.active}. Свободных после применения — ${p.free}.`,
+  p.matched.length?`Уже работают на подходящих условиях — №${p.matched.join(', ')}. Повторно их не выставляю.`:null,
+  p.unmanaged?`Вне автоматического управления останется ${p.unmanaged} действующих ставок.`:null,
+  ...p.skipped.map(r=>`Пропуск ${r.collection} / ${r.model} — ${reasons[r.reason]||'нет безопасного места'}.`),
+  ...p.additions.map(r=>`№${r.slot} · ${r.collection} / ${r.model} · ${venueLabel(r.venue)} · до ${r.ceiling.toFixed(2)} TON × 1${r.allowWatch?' · резерв':''}`),
+ ];
+ if(p.additions.length)lines.push(
+  p.additions.some(r=>r.allowWatch)?'Включён резерв. Повторяемость выгодной перепродажи не подтверждена.':null,
+  '«Подтвердить этот план» разрешает реальные покупки только по перечисленным новым ставкам. Перед записью проверю продажи, предложения и баланс с комиссией. Остальные слоты не меняю.',
+  `/confirmplan ${researchToken(run)}`);
+ else lines.push('Изменений для подтверждения нет. Действующие ставки сохранены.');
+ return lines.filter(Boolean).join('\n');
+}
 
 export function sameResearchSlots(run, slots) {
  if(run?.slotTarget===undefined)return slots.length===slotTarget(run);
@@ -16,11 +80,14 @@ export function researchToken(run){
   caps:run.collectionCaps,selected:run.selected.map(r=>[r.collection,r.model,r.backdrop,r.ceiling,
    ...(r.value?[r.value.market,r.value.watch,r.value.buyFee,r.value.sellFee,r.value.transfer,r.value.delayHours]:[])]),
   ...(run.slotTarget!==undefined?{slots:run.slots.map(slot=>slot._id).sort()}:{}),
+  ...(isPartialResearch(run)?{partial:run.partialPreview,previous:run.previousKey,state:partialSlotKey(run.slots)}:{}),
  })).digest('hex').slice(0,16);
 }
 export function confirmationText(run,now=Date.now()){
+ if(isPartialResearch(run))return partialText(run,now);
+ if(run?.status==='insufficient')return run.selected?.length?'Для этой подборки запустите свежий анализ.':'Анализ завершён. Подходящих ставок нет. Действующие слоты не менялись.';
  if(!run||run.status!=='completed'||run.selected?.length!==slotTarget(run))return 'Подбор ещё не готов: /researchstatus — состояние.';
- if(!Number.isFinite(run.finishedAt)||now-run.finishedAt>86400000||run.finishedAt>now)return 'Подбор устарел. Дождитесь нового ежедневного анализа. Слоты не менялись.';
+ if(!freshResearch(run,now))return 'Подбор устарел. Дождитесь нового ежедневного анализа. Слоты не менялись.';
  const reserves=run.selected.filter(row=>row.value?.watch||row.evidence?.tier===0).length;
  if(run.selected.some(r=>r.value))return [
   `Проверить расчёты можно кнопками «Основания». С повторным спросом ${run.selected.length-reserves}, в резерве ${reserves}.`,

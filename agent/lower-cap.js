@@ -46,6 +46,8 @@ export async function lowerCap({store,key,collection,model,limit,reader=readSate
       await write(slot._id,body,key,fetcher);
       const verified=await readTarget();
       if(Number(verified.portalsAutobuyMaxPrice)!==ceiling)throw Error('PRICE_NOT_VERIFIED');
+      if(target.partial)await store.saveActiveResearchPlan({...plan,rows:plan.rows.map(row=>
+       row===target?{...row,ceiling,partialPrice:ceiling}:row)});
       return `${confirm} Gift Satellite подтверждает ставку ${money(ceiling)} TON.`;
     }catch{
       return `${confirm} Фактическую ставку подтвердить не удалось. /positions показывает текущие настройки.`;

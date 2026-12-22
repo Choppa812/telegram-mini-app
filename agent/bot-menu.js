@@ -12,13 +12,13 @@ const buttons = {
  resume:'Продолжить',
 };
 
-export function menuKeyboard(token, pageCount=4) {
+export function menuKeyboard(token, pageCount=token?4:0) {
  const keyboard = [[buttons.status,buttons.start],[buttons.plan,buttons.chances],[buttons.trades,buttons.slots],[buttons.paper,buttons.paperPlan],[buttons.pause,buttons.resume]];
- if(token) {
+ if(token || pageCount) {
   const pages=Array.from({length:Math.min(pageCount,12)},(_,index)=>`Основания ${index+1}`);
   const rows=[];
   for(let index=0;index<pages.length;index+=4)rows.push(pages.slice(index,index+4));
-  keyboard.splice(2,0,...rows,[`${buttons.confirm} · ${token}`]);
+  keyboard.splice(2,0,...rows,...(token?[[`${buttons.confirm} · ${token}`]]:[]));
  }
  return {keyboard:keyboard.map(row=>row.map(text=>({text}))),resize_keyboard:true,is_persistent:true};
 }

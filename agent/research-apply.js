@@ -1,8 +1,9 @@
 import { readSatellite } from './satellite.js';
 import { applyPortfolioSlot, isMissingMarketData } from './portfolio.js';
 import { blockedNotice, failureCode, matchesPlan, sameGift as fits } from './apply-status.js';
-import {researchToken,confirmationText,sameResearchSlots,slotTarget} from './research-confirmation.js';
-import { VALUE_VERSION, supportsVenue } from './value-policy.js';
+import {researchToken,confirmationText,sameResearchSlots,slotTarget,checkedPartial,partialError,summarizePartial} from './research-confirmation.js';
+import {isPartialResearch} from './partial-plan.js';
+import { VALUE_VERSION, supportsVenue,venueFlags } from './value-policy.js';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export function assignResearchSlots(selected,slots){
  if(!selected.length||slots.length!==selected.length||
@@ -54,12 +55,14 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
    if(confirmation&&existing.id!==research.id)return 'Сначала дождитесь завершения уже подтверждённого плана. /status — состояние.';
    await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research-apply',run:existing.id,index:existing.index},{idempotencyKey:'apply:'+existing.id+':resume:'+existing.index+':'+Math.floor(Date.now()/60000),retentionSeconds:604800});
-   return 'Применение полного портфеля уже выполняется.';
+   return 'Применение подтверждённого плана уже выполняется.';
   }
   // The approved composition and ceilings remain fixed. Fresh complete sales,
   // offers and account balance are required by applyPortfolioSlot before EVERY
   // write, including when the owner activates a morning plan in the evening.
- if(research?.scope!=='Black'||research?.collectionCaps?.['Chill Flame']!==3||research?.status!=='completed'||research.selected?.length!==slotTarget(research))throw Error('FRESH_FULL_RESEARCH_REQUIRED');
+  const partial=isPartialResearch(research);
+  if(!partial&&(research?.scope!=='Black'||research?.collectionCaps?.['Chill Flame']!==3||research?.status!=='completed'||research.selected?.length!==slotTarget(research)))throw Error('FRESH_FULL_RESEARCH_REQUIRED');
+  if(partial&&!research.partialPreview?.additions?.length)return confirmationText(research,now);
   if(research.valuationVersion===VALUE_VERSION&&research.selected.some(row=>!row.value||!Number.isFinite(row.checkedAt)||now<row.checkedAt||now-row.checkedAt>86400000))
     return 'Данные подбора устарели. Запустите новый анализ. Слоты не менялись.';
   if(existing?.id===research.id)return 'Этот портфель уже применён. Проверьте /positions.';
@@ -75,30 +78,43 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
    }
   }
   if(research.preserveExisting&&research.selected.filter(r=>r.retained).some(r=>!response.data.some(s=>fits(s,r)&&s.portalsAutobuy===true&&s.portalsAutobuyQuantity===1&&Math.abs(Number(s.portalsAutobuyMaxPrice)-r.ceiling)<.001)))throw Error('PRESERVED_SLOT_CHANGED');
-  const plan={id:research.id,status:'applying',index:0,rows:assignResearchSlots(research.selected,response.data),results:[]};
+  let plan;
+  if(partial){
+   try{
+    const mapping=checkedPartial(research,response.data,existing,now);
+    if(!mapping.additions.length||!same(summarizePartial(mapping),research.partialPreview))throw Error('PARTIAL_SLOTS_CHANGED');
+    // Publish previous rules and the authorized additions together. Only
+    // additions are queued. Retained orders never enter the write loop.
+    plan={id:research.id,status:'applying',partial:true,index:0,rows:mapping.rows,
+      additions:mapping.additions.map(r=>r.subscriptionId),retained:mapping.retained.length,results:[]};
+   }catch(error){return partialError(error);}
+  }else plan={id:research.id,status:'applying',index:0,rows:assignResearchSlots(research.selected,response.data),results:[]};
   if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
   // Publish the canonical plan before the first financial write. Daily uses it
   // instead of the legacy environment plan, so it cannot restore old models.
   await store.saveActiveResearchPlan(plan);
   await store.releaseCatalogLease(lease);
   await enqueue('catalog-scan',{kind:'research-apply',run:plan.id,index:0},{idempotencyKey:'apply:'+plan.id+':0',retentionSeconds:604800});
+  if(partial)return `Частичный план подтверждён. Новых ставок к проверке — ${plan.additions.length}. Действующие ставки не меняю. Перед каждой записью сверю рынок, баланс и паузу.`;
   return `Запущено применение ${plan.rows.length} слотов. Перед каждой записью заново проверяются рынок, баланс и пауза; результат читается из API.`;
  }finally{
   if(bidLease)await store.releaseBidLease(bidLease).catch(()=>{});
   await store.releaseCatalogLease(lease);
  }
 }
-export async function processResearchApply(message,{store,key,send,enqueue,apply=applyPortfolioSlot}){
+export async function processResearchApply(message,{store,key,send,enqueue,apply=applyPortfolioSlot,accountReader=readSatellite}){
  const lease=await store.acquireCatalogLease();if(!lease)throw Error('BUSY');
  try{
   const plan=await store.getActiveResearchPlan();if(!plan||plan.id!==message.run||plan.status!=='applying')return;
   if(await store.isPaused())return;
   if(plan.index===message.index){
-   const row=plan.rows[plan.index];
+   const row=plan.partial?plan.rows.find(r=>r.subscriptionId===plan.additions[plan.index]):plan.rows[plan.index];
+   if(!row||plan.partial&&(!row.partial||row.preserveExisting||row.partialSkipped))throw Error('INVALID_APPLICATION_TARGET');
+   const target=plan.partial?plan.additions.length:plan.rows.length;
    const block=async(code,stage)=>{
     plan.failureCode=code;plan.failureStage=stage;
     plan.status='blocked';plan.failedSlot=row.slot;await store.saveActiveResearchPlan(plan);
-    await send(`${blockedNotice(plan)} Проверено ранее ${plan.results.length} из ${plan.rows.length}.`);
+    await send(`${blockedNotice(plan)} Проверено ранее ${plan.results.length} из ${target}.`);
    };
    if(plan.inFlight===plan.index){await block('INTERRUPTED','write');return;}
    // Only the pre-write hook can cross the boundary from reads to a PUT.
@@ -126,15 +142,23 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
    }
    delete plan.readRetry;
    delete plan.inFlight;
-   plan.results.push(result);plan.index++;plan.status=plan.index===plan.rows.length?'completed':'applying';
+   if(plan.partial){
+    if(result.changed&&!result.disabled&&Number.isFinite(result.price)&&result.price>0&&result.price<=row.ceiling){
+     row.partialPrice=result.price;
+     row.partialFlags=venueFlags(row.venue);
+    }else row.partialSkipped=true;
+   }
+   plan.results.push(result);plan.index++;plan.status=plan.index===target?'completed':'applying';
    await store.saveActiveResearchPlan(plan);
    if(plan.status==='completed'){
-    const verified=await readSatellite('/user/subscriptions',{},key,'token');
+    const verified=await accountReader('/user/subscriptions',{},key,'token');
     const active=verified.ok&&Array.isArray(verified.data)?plan.rows.filter(r=>verified.data.some(s=>s._id===r.subscriptionId&&matchesPlan(s,r))).length:null;
     const inactive = plan.results.filter(row=>row.disabled||['INSUFFICIENT_EXACT_SALES','NO_VERIFIED_VENUE','BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'].includes(row.reason));
     const reasons = inactive.map(row=>`№${row.slot} — ${row.reason==='BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'?'не хватает баланса на покупку с комиссией':row.reason==='NO_VERIFIED_VENUE'?'спрос на выбранной площадке не подтвердился, замена пропущена':'недостаточно продаж точного сочетания'}`);
     await send([
-     `Проверено ${plan.rows.length} слотов. Активных совпадений с планом: ${active??'не удалось проверить'}/${plan.rows.length}. Изменено слотов: ${plan.results.filter(row=>row.changed).length}.`,
+     plan.partial?`Частичный план обработан. Проверено новых ставок — ${target}. Подтверждено записей — ${plan.results.filter(r=>r.changed&&!r.disabled).length}. Совпадений с планом при итоговой сверке — ${active??'нет ответа API'}. Прежние ставки не перезаписывались.`:
+      `Проверено ${plan.rows.length} слотов. Активных совпадений с планом: ${active??'не удалось проверить'}/${plan.rows.length}. Изменено слотов: ${plan.results.filter(row=>row.changed).length}.`,
+     ...(plan.partial?plan.rows.filter(r=>!r.preserveExisting&&!r.partialSkipped).map(r=>`№${r.slot} · ${r.collection} / ${r.model} · ${r.partialPrice.toFixed(2)} TON`):[]),
      ...reasons,'/applystatus — результат по каждой позиции. /positions — фактические настройки.',
     ].join('\n'));
    }

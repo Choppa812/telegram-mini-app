@@ -4,6 +4,7 @@ import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
 import {valuePick,matchesVenue,supportsVenue,venueFlags} from './value-policy.js';
+import {isPartialFree,samePartialSlot,overlapsPartial,unfilteredPartial} from './partial-plan.js';
 
 export const BASE_PORTFOLIO = [
   {slot:1,original:'Xmas Stocking',collection:'Xmas Stocking',model:'Bloody',ceiling:19.89,minWeek:8},
@@ -40,6 +41,43 @@ export function loadPortfolio(raw=process.env.PRIVATE_PORTFOLIO_PLAN) {
 
 const roundDown = number => Math.floor((number + 1e-9) * 100) / 100;
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+const venues=['autobuyTg','autobuyPortals','autobuyMrkt','autobuyTonnel'];
+const partialNotes={
+  PARTIAL_SKIPPED:'ставка не была применена, повторное включение пропущено',
+  PARTIAL_INACTIVE:'ставка выключена, повторное включение пропущено',
+  PARTIAL_SLOT_CHANGED:'настройки отличаются от подтверждённых, слот не тронут',
+};
+
+// A partial approval authorizes filling an identified, inactive slot only.
+// Later daily runs can adjust that position only while its last verified
+// price, venue flags and exact filters still match the approved plan.
+function partialGuard(plan,slots,activate,previous){
+  if(plan.partial!==true)return null;
+  const targets=slots.filter(s=>s?._id===plan.subscriptionId);
+  const slot=targets[0];
+  const skip=reason=>({slot:plan.slot,changed:false,reason});
+  const changed=()=>{
+    if(activate)throw Error(previous?'SLOT_CHANGED_DURING_ANALYSIS':'SLOT_CHANGED');
+    return skip('PARTIAL_SLOT_CHANGED');
+  };
+  if(!plan.subscriptionId||targets.length!==1||previous&&!samePartialSlot(slot,previous))return changed();
+  const others=slots.filter(s=>s?.portalsAutobuy===true&&s._id!==plan.subscriptionId&&s.collectionName===plan.collection);
+  if(others.some(s=>overlapsPartial(s,plan)))return changed();
+  if(activate){
+    if(!isPartialFree(slot)||!plan.replaces||!samePartialSlot(slot,plan.replaces)||
+       plan.collection==='Chill Flame'&&others.length>=3)return changed();
+    return null;
+  }
+  if(slot.portalsAutobuy===false)return skip('PARTIAL_INACTIVE');
+  if(slot.portalsAutobuy!==true||slot.portalsAutobuyQuantity!==1||
+     slot.collectionName!==plan.collection||!same(slot.modelNames,[plan.model])||!same(slot.backdropNames,['Black'])||
+     !unfilteredPartial(slot)||
+     !Number.isFinite(plan.partialPrice)||plan.partialPrice<=0||Number(slot.portalsAutobuyMaxPrice)!==plan.partialPrice||
+     !venues.every(k=>typeof plan.partialFlags?.[k]==='boolean'&&slot[k]===plan.partialFlags[k])||
+     plan.venue&&!matchesVenue(slot,plan.venue))return changed();
+  return null;
+}
+
 // The owner approved this one active order replacement. Keep every other
 // active order protected, and refuse the replacement if its old state drifts.
 function approvedSlotThreeReplacement(number, slot, plan) {
@@ -62,12 +100,19 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const useValue=plan.pricing==='value';
   if(plan.paperOnly||plan.value?.paperOnly)throw Error('PAPER_ONLY');
   if((useValue&&!supportsVenue(plan.venue))||(!useValue&&plan.venue))throw Error('INVALID_VALUE_TARGET');
+  if(plan.partialSkipped===true)return {slot:slotNumber,changed:false,reason:'PARTIAL_SKIPPED'};
+  const activatePartial=plan.partial===true&&allowManualActivation===true&&allowApprovedReplacement===true&&!plan.preserveExisting;
+  if(activatePartial&&!useValue)throw Error('INVALID_VALUE_TARGET');
+  if(plan.partial===true&&(allowManualActivation||allowApprovedReplacement)&&!activatePartial)
+    return {slot:slotNumber,changed:false,reason:plan.preserveExisting?'PRESERVED_EXISTING':'AWAITING_MANUAL_ACTIVATION'};
   const [slotsResponse,profileResponse]=await Promise.all([
     readSatellite('/user/subscriptions',{},key,'token',fetcher),
     readSatellite('/user/me',{},key,'token',fetcher),
   ]);
   if(!slotsResponse.ok||!Array.isArray(slotsResponse.data)||!profileResponse.ok)throw new Error('ACCOUNT_READ_FAILED');
   if(profileResponse.data?.isAutobuyEnabled!==true)throw new Error('GLOBAL_AUTOBUY_DISABLED');
+  const initialSkip=partialGuard(plan,slotsResponse.data,activatePartial);
+  if(initialSkip)return initialSkip;
   const exactMatches=slotsResponse.data.filter(item=>item.collectionName===plan.collection&&same(item.modelNames,[plan.model])&&same(item.backdropNames,[backdrop]));
   if(plan.subscriptionId ? exactMatches.some(s=>s._id!==plan.subscriptionId&&s.portalsAutobuy===true) : exactMatches.length>1)
     throw new Error('SLOT_CHANGED');
@@ -79,7 +124,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const replacementAllowed=current=>approvedSlotThreeReplacement(slotNumber,current,plan)||
     (allowApprovedReplacement&&plan.subscriptionId===current?._id&&plan.replaces&&
      Object.keys(plan.replaces).every(k=>same(plan.replaces[k],current[k])));
-  const approvedReplacement=replacementAllowed(slot);
+  const approvedReplacement=plan.partial!==true&&replacementAllowed(slot);
   if(slot.portalsAutobuy===true&&slot.collectionName!==plan.collection&&!approvedReplacement)throw new Error('SLOT_ALREADY_ACTIVE');
   if(slot.portalsAutobuy===true&&!same(slot.modelNames,[plan.model])&&!approvedReplacement)throw new Error('ACTIVE_MODELS_CHANGED');
   if(slot.portalsAutobuyQuantity>1)throw new Error('SLOT_QUANTITY_CHANGED');
@@ -103,19 +148,26 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(weak||useValue&&!valued.value){
     if(useValue&&!planned)return {slot:slotNumber,changed:false,reason:'NO_VERIFIED_VENUE'};
     if(slot.portalsAutobuy!==true)return {slot:slotNumber,changed:false,reason:'INSUFFICIENT_EXACT_SALES'};
-    const body=subscriptionBody(slot,{models:slot.modelNames||[]},slot.portalsAutobuyMaxPrice);
-    Object.assign(body,{backdropNames:slot.backdropNames||[],portalsAutobuy:false,portalsAutobuyQuantity:0,autobuyTg:false,autobuyPortals:false,autobuyTonnel:false,autobuyMrkt:false});
     const [latest,account]=await Promise.all([readSatellite('/user/subscriptions',{},key,'token',fetcher),
-      useValue?readSatellite('/user/me',{},key,'token',fetcher):null]);
-    if(useValue&&(!account.ok||!Number.isFinite(Number(account.data?.tonBalance))||account.data?.isAutobuyEnabled!==true))throw Error('ACCOUNT_REREAD_FAILED');
+      useValue||plan.partial?readSatellite('/user/me',{},key,'token',fetcher):null]);
+    if((useValue||plan.partial)&&(!account.ok||!Number.isFinite(Number(account.data?.tonBalance))||account.data?.isAutobuyEnabled!==true))throw Error('ACCOUNT_REREAD_FAILED');
     const current=latest.ok&&Array.isArray(latest.data)?latest.data.find(item=>item._id===slot._id):null;
+    if(plan.partial===true){
+      if(!latest.ok||!Array.isArray(latest.data))throw Error('ACCOUNT_REREAD_FAILED');
+      const skip=partialGuard(plan,latest.data,activatePartial,slot);
+      if(skip)return skip;
+    }
     if(!current||current._id!==slot._id||current.portalsAutobuy!==true||current.collectionName!==slot.collectionName||!same(current.modelNames,slot.modelNames)||!same(current.backdropNames,slot.backdropNames)||current.portalsAutobuyQuantity!==slot.portalsAutobuyQuantity||Number(current.portalsAutobuyMaxPrice)!==Number(slot.portalsAutobuyMaxPrice))throw new Error('SLOT_CHANGED_DURING_ANALYSIS');
+    const body=subscriptionBody(current,{models:current.modelNames||[]},current.portalsAutobuyMaxPrice);
+    Object.assign(body,{backdropNames:current.backdropNames||[],portalsAutobuy:false,portalsAutobuyQuantity:0,autobuyTg:false,autobuyPortals:false,autobuyTonnel:false,autobuyMrkt:false});
     await beforeWrite();
     await writeSubscription(slot._id,body,key,fetcher);
     await pause(600);
     const verify=await readSatellite('/user/subscriptions',{},key,'token',fetcher);
     const saved=verify.ok&&Array.isArray(verify.data)?verify.data.find(item=>item._id===slot._id):null;
-    if(!saved||saved.portalsAutobuy!==false||saved.portalsAutobuyQuantity!==0)throw new Error('DISABLE_NOT_VERIFIED');
+    if(!saved||saved.portalsAutobuy!==false||saved.portalsAutobuyQuantity!==0||
+       plan.partial===true&&(saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||
+        !same(saved.backdropNames,['Black'])||venues.some(k=>saved[k]!==false)))throw new Error('DISABLE_NOT_VERIFIED');
     return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,disabled:true,reason:'INSUFFICIENT_EXACT_SALES'};
   }
   market??=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model);
@@ -134,6 +186,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
   ]);
   if(!latestSlots.ok||!Array.isArray(latestSlots.data)||!latestProfile.ok)throw new Error('ACCOUNT_REREAD_FAILED');
   if(latestProfile.data?.isAutobuyEnabled!==true)throw new Error('GLOBAL_AUTOBUY_DISABLED');
+  const latestSkip=partialGuard(plan,latestSlots.data,activatePartial,slot);
+  if(latestSkip)return latestSkip;
   const current=latestSlots.data.find(item=>item._id===slot._id),balance=Number(latestProfile.data?.tonBalance);
   if(!current||current._id!==slot._id||current.collectionName!==slot.collectionName||current.portalsAutobuy!==slot.portalsAutobuy||
      !same(current.modelNames,slot.modelNames)||!same(current.backdropNames,slot.backdropNames)||
@@ -143,10 +197,12 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(!Number.isFinite(balance))throw new Error('INVALID_BALANCE');
   if(balance<price*(1+Math.max(.03,valued?.value.buyFee??0))+(valued?.value.transfer??0))return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
   const body=subscriptionBody(current,{models:[plan.model]},price);
-  Object.assign(body,{subscriptionName:`${plan.collection} / ${plan.model} / ${backdrop}`,collectionName:plan.collection,
+  if(plan.partial!==true||activatePartial)body.subscriptionName=`${plan.collection} / ${plan.model} / ${backdrop}`;
+  Object.assign(body,{collectionName:plan.collection,
     modelNames:[plan.model],backdropNames:[backdrop],symbolNames:[],portalsAutobuy:true,portalsAutobuyQuantity:1,
     autobuyTg:true,autobuyPortals:true,autobuyTonnel:false,autobuyMrkt:true});
   if(useValue)Object.assign(body,venueFlags(plan.venue));
+  else if(plan.partial===true&&!activatePartial)for(const k of venues)body[k]=plan.partialFlags[k];
   if(current.portalsAutobuy===true&&current.collectionName===plan.collection&&
      (!useValue||matchesVenue(current,plan.venue)&&current.portalsAutobuyQuantity===1)&&
      Math.abs(Number(current.portalsAutobuyMaxPrice)-price)<.001&&same(current.modelNames,[plan.model])&&same(current.backdropNames,[backdrop]))
@@ -157,6 +213,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const verify=await readSatellite('/user/subscriptions',{},key,'token',fetcher);
   const saved=verify.ok&&Array.isArray(verify.data)?verify.data.find(item=>item._id===current._id):null;
   if(!saved||useValue&&!matchesVenue(saved,plan.venue)||!Number.isFinite(Number(saved.portalsAutobuyMaxPrice))||saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||!same(saved.backdropNames,[backdrop])||
+     plan.partial===true&&(Number(saved.portalsAutobuyMaxPrice)!==price||venues.some(k=>saved[k]!==body[k])||!unfilteredPartial(saved))||
      saved.portalsAutobuy!==true||saved.portalsAutobuyQuantity!==1||Math.abs(Number(saved.portalsAutobuyMaxPrice)-price)>.001)
     throw new Error('PORTFOLIO_WRITE_NOT_VERIFIED');
   return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,backdrop,price,floor,
@@ -182,10 +239,14 @@ export async function applyPortfolio(key, options={}) {
     }
     result.checked++;
     if(row.changed)result.changed++;else result.skipped++;
+    if(plan.partial===true&&selected.length===1&&row.changed){
+      if(row.disabled)result.disabled=true;
+      else result.lastPrice=row.price;
+    }
     result.details.push(row.changed
       ? row.disabled ? `#${row.slot} ${row.collection} / ${row.model}: выключен — мало точных продаж`
       : `#${row.slot} ${row.collection} / ${row.model} / ${row.backdrop}: ${row.price.toFixed(2)} TON; ${row.daySales}/${row.weekSales} продаж`
-      : `#${row.slot} ${plan.collection} / ${plan.model}: ${row.reason}`);
+      : `#${row.slot} ${plan.collection} / ${plan.model}: ${partialNotes[row.reason]??row.reason}`);
     if (options.onProgress) await options.onProgress({ ...result, details:[...result.details] });
   }
   if(deferred.length)result.details.push(`Без изменений из-за неполных рыночных данных: слоты ${deferred.join(', ')}.`);
