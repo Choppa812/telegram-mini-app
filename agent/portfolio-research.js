@@ -411,7 +411,7 @@ export function researchText(run,{offerConfirmation=true}={}){
  if(!run)return 'Подбор портфеля ещё не запущен.';
  const trials=['completed','insufficient'].includes(run.status)?trialCandidates(run.revisedAt?run.selected:run.qualified||run.selected):[];
  const status={discovering:'собираю историю',running:'сверяю цены и продажи',completed:'полный план готов',insufficient:'анализ завершён'}[run.status]||run.status;
- const lines=[`Подбор Black на ${slotTarget(run)} слотов — ${status}.`,
+ const lines=[`Подбор Black для ${slotTarget(run)} слотов — ${status}.`,
   run.status==='discovering'?`К детальной проверке пока отобрано ${run.candidates.length}.`:
   `Проверено сочетаний после отбора ${run.index}/${run.candidates.length}. Подобрано ${run.selected.length}/${slotTarget(run)}.`,
   ...(run.fullCatalog?[`Обход коллекций ${run.coverage.length}/${run.discoveryTotal??'?'}. Продажи Black за 7 дней по данным Gift Satellite — полная история у ${run.coverage.filter(r=>r.complete).length}, неполная у ${run.coverage.filter(r=>!r.complete).length}.`,

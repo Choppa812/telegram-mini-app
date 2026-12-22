@@ -104,3 +104,21 @@ test('an addition rejected by live market verification stays disabled for future
  assert.equal(f.active().rows.filter(r=>r.partialSkipped).length,1);
  assert.ok(f.active().rows.filter(r=>r.preserveExisting).every(r=>!r.partialSkipped));
 });
+test('a transient store failure recovers on read; a provider outage leaves evidence but no confirmation',async()=>{
+ const f=await setup();
+ const read=f.args.store.getResearchRun;
+ let count=0;
+ f.args.store.getResearchRun=async()=>{if(!count++)throw Error('offline');return read();};
+ const first=await f.view();
+ assert.ok(confirmButton(first));assert.equal(count,2);
+ for(const fail of [async()=>{throw Error('no access')},async()=>({ok:false})]){
+  for(const page of [undefined,0]){
+   const view=await planView({...f.args,reader:fail,page});
+   assert.match(view.text,/Gift \/ Other/);
+   assert.match(view.text,/Подтверждение недоступно/);
+   assert.doesNotMatch(view.text,/confirmplan/);
+   assert.equal(confirmButton(view),undefined);
+  }
+ }
+ assert.equal(f.saved.length,0);assert.equal(f.queue.length,0);
+});

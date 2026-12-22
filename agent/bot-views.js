@@ -33,8 +33,26 @@ export async function dashboard({store,key}) {
  ].filter(Boolean).join('\n');
 }
 
+// Only retry reads. An uncertain Telegram send or subscription update must
+// never be retried by this view. A saved report alone cannot authorize a bid.
+async function loadViewState(store){
+ const read=()=>Promise.all([store.getResearchRun(),store.getActiveResearchPlan?.(),store.isPaused?.()]);
+ try{return await read();}
+ catch{
+  await new Promise(resolve=>setTimeout(resolve,300));
+  return read();
+ }
+}
+async function planInventory(reader,key){
+ // readSatellite already retries transport failures and transient HTTP codes.
+ try{
+  const result=await reader('/user/subscriptions',{},key,'token');
+  if(result?.ok&&Array.isArray(result.data))return result.data;
+ }catch{}
+ return null;
+}
 export async function planView({store,key,page,reader=readSatellite,now=Date.now()}) {
- const [run,active] = await Promise.all([store.getResearchRun(),store.getActiveResearchPlan?.()]);
+ const [run,active,paused] = await loadViewState(store);
  if(active?.id&&active.id===run?.id){
   const notice=active.status==='blocked'?blockedNotice(active):active.status==='applying'?
    'Этот план уже применяется. Проверить ход выполнения можно в /applystatus.':
@@ -42,32 +60,34 @@ export async function planView({store,key,page,reader=readSatellite,now=Date.now
   return {text:[notice,active.status==='blocked'?'Нажмите «Запустить анализ», чтобы собрать новую подборку.':null,
    page===undefined?researchText(run,{offerConfirmation:false}):researchDetails(run,page)].filter(Boolean).join('\n'),options:{}};
  }
- if(await store.isPaused?.())return {text:['Автонастройка на паузе. Подтверждение отключено.',
+ if(paused)return {text:['Автонастройка на паузе. Подтверждение отключено.',
   page===undefined?researchText(run,{offerConfirmation:false}):researchDetails(run,page)].join('\n'),options:{}};
  if(isPartialResearch(run)){
   const body=page===undefined?researchText(run,{offerConfirmation:false}):researchDetails(run,page);
   if(!run.partialPreview||run.partialPreview.error)return {text:[body,confirmationText(run,now)].join('\n'),options:{}};
-  const current=await reader('/user/subscriptions',{},key,'token');
-  if(!current.ok||!Array.isArray(current.data))return {text:'Не удалось сверить слоты. Повторите «Посмотреть план».',options:{}};
+  const current=await planInventory(reader,key);
+  if(!current)return {text:body+'\nЭто сохранённый результат. Не удалось сверить слоты с Gift Satellite. Подтверждение недоступно. Повторите «Посмотреть план».',options:{}};
   try{
-   const summary=summarizePartial(checkedPartial(run,current.data,active,now));
+   const summary=summarizePartial(checkedPartial(run,current,active,now));
    if(JSON.stringify(summary)!==JSON.stringify(run.partialPreview))throw Error('PARTIAL_SLOTS_CHANGED');
    return {text:[body,confirmationText(run,now)].join('\n'),options:researchOptions(run,now)};
   }catch(error){return {text:partialError(error),options:{}};}
  }
  const canConfirm = run?.scope==='Black' && mayConfirm(run,now);
  const options = canConfirm ? {reply_markup:confirmationKeyboard(run)} : {};
- if(page!==undefined) return {text:researchDetails(run,page),options};
+ if(page!==undefined&&!canConfirm)return {text:researchDetails(run,page),options:{}};
  if(!canConfirm) return {text:researchText(run,{offerConfirmation:false})+(run?.status==='completed'?'\nПодбор устарел. Запустите анализ заново.':''),options};
- const current = await reader('/user/subscriptions',{},key,'token');
- if(!current.ok||!Array.isArray(current.data)) {
-  return {text:'Не удалось сверить текущие слоты. Попробуйте открыть план ещё раз.',options:{}};
+ const current=await planInventory(reader,key);
+ if(!current) {
+  const saved=page===undefined?researchText(run,{offerConfirmation:false}):researchDetails(run,page);
+  return {text:saved+'\nЭто сохранённый результат. Не удалось сверить слоты с Gift Satellite. Подтверждение недоступно. Повторите «Посмотреть план».',options:{}};
  }
- if(!sameResearchSlots(run,current.data))return {text:'Состав слотов изменился. Нажмите «Запустить анализ», чтобы подобрать подарки на все текущие слоты.',options:{}};
- const rows = assignResearchSlots(run.selected,current.data);
+ if(!sameResearchSlots(run,current))return {text:'Состав слотов изменился. Нажмите «Запустить анализ», чтобы подобрать подарки на все текущие слоты.',options:{}};
+ if(page!==undefined)return {text:researchDetails(run,page),options};
+ const rows = assignResearchSlots(run.selected,current);
  const selectedByGift = new Map(run.selected.map(row=>[JSON.stringify([row.collection,row.model,row.backdrop]),row]));
  const lines = rows.map(row=>{
-  const slot = current.data[row.slot-1];
+  const slot = current[row.slot-1];
   const before = slot.collectionName ? `${slot.collectionName} / ${slot.modelNames?.join(', ')||'любая модель'} / ${slot.backdropNames?.join(', ')||'любой фон'}` : 'пустой слот';
   const after = `${row.collection} / ${row.model} / ${row.backdrop}${row.venue?' · '+venueLabel(row.venue)+(row.allowWatch?' · резерв':''):''}`;
   const previous = slot.portalsAutobuy ? money(slot.portalsAutobuyMaxPrice) : 'выкл.';

@@ -54,7 +54,7 @@ function partialText(run,now){
  if(!p||p.error)return p?.error||'Для частичного подтверждения нужен свежий расчёт. Нажмите «Запустить анализ».';
  const reasons={ACTIVE_CONFLICT:'уже есть активная ставка с другими условиями',COLLECTION_LIMIT:'достигнут лимит Chill Flame',NO_FREE_SLOT:'нет свободного слота'};
  const lines=[
-  `Частичный план Black. Новых ставок — ${p.additions.length}. Действующих без изменений — ${p.active}. Свободных после применения — ${p.free}.`,
+  `Частичный план Black. Новых ставок — ${p.additions.length}. Действующих без изменений — ${p.active}. ${p.additions.length?'Останется свободных мест':'Свободных мест'} — ${p.free}.`,
   p.matched.length?`Уже работают на подходящих условиях — №${p.matched.join(', ')}. Повторно их не выставляю.`:null,
   p.unmanaged?`Вне автоматического управления останется ${p.unmanaged} действующих ставок.`:null,
   ...p.skipped.map(r=>`Пропуск ${r.collection} / ${r.model} — ${reasons[r.reason]||'нет безопасного места'}.`),
