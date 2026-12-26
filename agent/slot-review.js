@@ -4,10 +4,14 @@ import {readVariant} from './variants.js';
 import {readCrossMarket} from './cross.js';
 import {readSatellite} from './satellite.js';
 import {limitPick,limitSales} from './limit-value.js';
+import {fallbackPick} from './fallback-pricing.js';
 import {valuePick,venueLabel,supportsVenue} from './value-policy.js';
 import {samePartialSlot,isPartialFree} from './partial-plan.js';
 
 const reasons={
+ TEMPORARY_MARKET_UNAVAILABLE:'Не хватает свежих цен площадок для резервного расчёта. Нужна повторная проверка.',
+ MARKET_ACCESS_DENIED:'Площадка отклонила авторизацию. Нужна проверка доступа.',
+ UNKNOWN_ROUTE_COSTS:'Нет подтверждённых расходов и сроков перевода для резервного расчёта.',
  RECENT_SALES:'На выбранной площадке нужно хотя бы две продажи разных экземпляров за неделю и одну за последние 72 часа.',
  PRICE_DROP:'Свежие цены слишком низки относительно истории продаж.',
  EXIT_DEMAND:'Для расчётной цены перепродажи нужны две сопоставимые продажи с интервалом от 18 часов, последняя за 72 часа.',
@@ -37,14 +41,17 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
  if(history.week.count<row.minWeek||history.day.count<(row.limitMode?0:row.minDay||2)||!Number.isFinite(history.week.q1)){
   lines.push(`По условиям нужны продажи за сутки и неделю — минимум ${row.limitMode?0:row.minDay||2} и ${row.minWeek}.`);
  }else{
-  const market=await marketReader(collection,key,undefined,undefined,backdrop,model,{captureListings:true});
+  const fallback=row.limitMode&&row.fallbackAllowed===true;
+  const market=await marketReader(collection,key,undefined,undefined,backdrop,model,{captureListings:true,...(fallback?{retryMissing:true}:{})});
   let detail;
-  const pick=(row.limitMode?limitPick:valuePick)(row,history,market,{balance,now,cap,venue,
+  const pick=(fallback?fallbackPick:row.limitMode?limitPick:valuePick)(row,history,market,{balance,now,marketNow:Date.now(),cap,venue,
     allowWatch:row.allowWatch===true,explain:reason=>{detail=reason;}});
   if(row.limitMode){
    const local=limitSales(row,history.valueSales,now).filter(s=>s.market===venue);
    lines.push(`Разных проданных экземпляров на ${venueLabel(venue)} за неделю — ${local.length}, за 72 часа — ${local.filter(s=>s.time>=now-72*3600000).length}.`);
   }
+  if(pick.value?.missingMarket)lines.push(`Свежие предложения 3/4, нет ответа от ${pick.value.missingMarket}. Применён увеличенный запас.`);
+  if(pick.value?.fallbackMode?.includes('lower'))lines.push(`Более низкая подтверждённая цена перепродажи — ${pick.value.exit.toFixed(2)} TON.`);
   lines.push(pick.value?`По текущим рыночным данным подходит цена до ${pick.ceiling.toFixed(2)} TON.`:
    reasons[detail??pick.reason]??'Данных для расчёта недостаточно.');
  }

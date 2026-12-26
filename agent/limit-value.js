@@ -68,13 +68,18 @@ export function evidenceRank(v){
  return 0;
 }
 
-function readBooks(target,market,fees){
- if(market?.ok!==true||!matches(market,target)||!Array.isArray(market.rows)||
+function readBooks(target,market,fees,partial){
+ if(market?.ok!==!partial||!matches(market,target)||!Array.isArray(market.rows)||
     market.rows.length!==LISTING_MARKETS.length)return null;
  const required=new Set(LISTING_MARKETS.map(marketName)),books=[];
  for(const row of market.rows){
   const name=marketName(row?.market);
-  if(!row||row.error||!required.delete(name)||!matches(row,target))return null;
+  if(!row||!required.delete(name)||!matches(row,target))return null;
+  if(row.error){
+   if(partial?.missing!==name)return null;
+   continue;
+  }
+  if(partial&&!Array.isArray(row.listings))return null;
   const listings=row.listings??[],floor=row.floor;
   if(!Array.isArray(listings)||row.count!=null&&row.count!==listings.length)return null;
   if(!listings.length){if(floor!=null)return null;continue;}
@@ -94,15 +99,16 @@ function readBooks(target,market,fees){
 // Two distinct gifts must corroborate the ask. A second venue may confirm
 // supply, but never substitutes for sales on the chosen venue. Lower asks
 // everywhere, including Onchain, constrain the exit without raising it.
-function depth(book,books){
+function depth(book,books,partial){
  if(!book.cost||!book.knownFloor)return false;
- if(book.asks.size>=2)return true;
+ if(!partial&&book.asks.size>=2)return true;
+ if(partial&&book.asks.size<2)return false;
  return books.some(other=>other!==book&&other.cost&&other.knownFloor&&
    near(book.floor,other.floor,1.15)&&
    [...other.asks].some(([id,price])=>!book.asks.has(id)&&near(price,book.floor,1.15)));
 }
 
-function route(book,rows,week,{now,balance,cap,historyDays,context,floor,explain}){
+function route(book,rows,week,{now,balance,cap,historyDays,context,floor,explain,fallback,partial}){
  const market=book.name,cost=book.cost;
  const local=rows.filter(s=>s.market===market),recent=week.filter(s=>s.market===market);
  const last=recent.filter(s=>s.time>=now-3*DAY);
@@ -116,14 +122,29 @@ function route(book,rows,week,{now,balance,cap,historyDays,context,floor,explain
  const fair=Math.min(median7,anchor(last));
  const references=[median7,median14,median30,fortnight.length>=3&&anchor(fortnight),prior.length>=3&&anchor(prior)].filter(positive);
  if(fair<Math.max(...references)*.92||floor<fair*.85){explain?.('PRICE_DROP');return;}
- const exit=down(Math.min(fair,floor-.01));
- const exits=recent.filter(s=>s.price>=exit&&s.price<=fair*1.15);
- if(!qualified(exits.map(s=>s.time))||exits.at(-1).time<now-3*DAY){explain?.('EXIT_DEMAND');return;}
+ const base=down(Math.min(fair,floor-.01));
+ const levels=[base];
+ if(fallback){
+  // Only test lower prices at which distinct instances actually changed
+  // hands on this venue. Do not relax recency, separation or spread.
+  const lower=recent.map(s=>down(s.price)).filter(p=>p<base&&p>=base*.92);
+  levels.push(...[...new Set(lower)].sort((a,b)=>b-a));
+ }
+ let exit,exits;
+ for(const candidate of levels){
+  const demand=recent.filter(s=>s.price>=candidate&&s.price<=fair*1.15);
+  if(qualified(demand.map(s=>s.time))&&demand.at(-1).time>=now-3*DAY){
+   exit=candidate;exits=demand;break;
+  }
+ }
+ if(!exits){explain?.('EXIT_DEMAND');return;}
+ const lowerExit=exit<base;
+ if((partial||lowerExit)&&cost.estimatedFees&&fallback?.paperOnly!==true){explain?.('UNKNOWN_ROUTE_COSTS');return;}
 
  // Increase the reserve on sparse books. Always size for one purchase,
  // including the configured costs and at least the existing 3% reserve.
  const crossCheck=book.asks.size<2;
- const minMargin=Math.max(1.5,exit*(crossCheck||exits.length<3 ? .05 : .04));
+ const minMargin=Math.max(1.5,exit*(partial ? .07 : lowerExit||crossCheck||exits.length<3 ? .05 : .04));
  const reserve=Math.max(BUY_FEE,cost.buyFee);
  const proceeds=exit*(1-cost.sellFee)-cost.transfer;
  const price=down(Math.min(cap,(balance-cost.transfer)/(1+reserve),floor-.5,
@@ -147,6 +168,9 @@ function route(book,rows,week,{now,balance,cap,historyDays,context,floor,explain
    Math.min(exits.length,8)+Math.min(last.length,3)+2/book.asks.size-
    (crossCheck?2:0)-10*spread);
  return {mode:'limit',market,price,exit,net,...cost,minMargin,score,watch,crossCheck,
+   ...(fallback?.paperOnly===true?{paperOnly:true}:{}),
+   ...(fallback?{coverage:fallback.count,...(partial?{missingMarket:partial.missing}:{}),
+     ...(partial||lowerExit?{fallbackMode:partial?(lowerExit?'partial-lower':'partial'):'lower',baseExit:base}:{})}:{}),
    ...replay(local,historyDays,price,exit,fair,cost.delayHours),
    fair,median7,median14,median30,spread,secondLowest,competition:book.asks.size,
    day:week.filter(s=>s.time>=now-DAY).length,week:week.length,routeWeek:recent.length,
@@ -154,12 +178,13 @@ function route(book,rows,week,{now,balance,cap,historyDays,context,floor,explain
    modelSupply:context?.modelSupply??null,premium};
 }
 
-export function limitPick(target,history,market,{now=Date.now(),balance,cap,venue,allowWatch=true,fees=venueCosts(),context={},explain}={}){
+export function limitPick(target,history,market,{now=Date.now(),balance,cap,venue,allowWatch=true,fees=venueCosts(),context={},explain,fallback}={}){
  if(!validTarget(target)||target.paperOnly||target.value?.paperOnly)return {reason:'INVALID_VARIANT'};
  if(!positive(now)||!positive(balance)||!positive(cap)&&cap!==Infinity)return {reason:'INVALID_PRICE'};
  if(history?.ok!==true||history.complete!==true||!matches(history,target)||!Array.isArray(history.valueSales)||
     ![7,14,30].includes(history.historyDays))return {reason:'EXACT_SALES_UNAVAILABLE'};
- const books=readBooks(target,market,fees);
+ const partial=fallback?.count===3?fallback:null;
+ const books=readBooks(target,market,fees,partial);
  if(!books)return {reason:'EXACT_MARKET_UNAVAILABLE'};
  const historyDays=history.historyDays;
  const rows=limitSales(target,history.valueSales,now,historyDays);
@@ -167,9 +192,9 @@ export function limitPick(target,history,market,{now=Date.now(),balance,cap,venu
  if(week.length<3)return {reason:'INSUFFICIENT_UNIQUE_SALES'};
  const typical=anchor(week);
  if(week.filter(s=>s.price>=typical*.5&&s.price<=typical*1.5).length<3)return {reason:'INSUFFICIENT_UNIQUE_SALES'};
- const floor=Math.min(...books.map(book=>book.floor));
- const options={now,balance,cap,historyDays,context,floor,explain};
- const available=books.filter(book=>(venue===undefined||venue===book.name)&&depth(book,books));
+ const floor=Math.min(partial?partial.snapshot.floor:Infinity,...books.map(book=>book.floor));
+ const options={now,balance,cap,historyDays,context,floor,explain,fallback,partial};
+ const available=books.filter(book=>(venue===undefined||venue===book.name)&&depth(book,books,partial));
  if(!available.length)explain?.('DEPTH');
  const choices=available
    .map(book=>route(book,rows,week,options)).filter(Boolean)

@@ -2,6 +2,7 @@ import {readSatellite} from './satellite.js';
 import { matchesVenue,venueLabel,sameBuySwitches } from './value-policy.js';
 
 const reasons = {
+ TEMPORARY_MARKET_UNAVAILABLE:'временная ошибка площадки',MARKET_ACCESS_DENIED:'нет доступа к площадке',
  NO_VERIFIED_VENUE:'на указанной площадке больше нет подтверждения спроса, замена пропущена',
  INSUFFICIENT_EXACT_SALES:'недостаточно продаж',BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE:'недостаточно баланса',
  AWAITING_MANUAL_ACTIVATION:'ожидает применения',EXACT_MARKET_UNAVAILABLE:'нет полных данных площадок',
@@ -70,10 +71,15 @@ export async function applyStatus({store,key,reader=readSatellite}){
   lines.push(`${r.slot}. ${r.collection} / ${r.model}${r.venue?' · '+venueLabel(r.venue):''}: ${detail}`);
  }
  const extra=response.data.filter(s=>!plannedIds.has(s._id));
+ const policy=plan.reservePolicy;
  const status={blocked:'остановлено',applying:'в процессе',completed:'завершено'}[plan.status]||'нет данных';
  return [plan.partial?`Применение частичного плана ${status}. Обработано новых ставок ${plan.index}/${plan.additions.length}. Сохранено прежних в плане — ${plan.retained}.`:
   `Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
   `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
+  ...(policy?[`Запасных в плане — ${policy.terms.candidates.length}. Использовано — ${policy.used.length}.`,
+   ...(policy.hold?[`Слот №${policy.hold.slot} требует сверки. Повторная запись заблокирована.`]:
+    Date.now()>=policy.terms.expiresAt?['Срок автоматических замен истёк.'] :
+    policy.pending.length?[`В очереди на проверку — №${policy.pending.map(j=>j.slot).join(', ')}.`]:[])]:[]),
   ...(enabledSlots.some(s=>s.autobuyTonnel===true)?['Устаревший флаг Tonnel не учитывается. Для автопокупки проверяются Telegram, Portals и MRKT.']:[]),
   ...(different.length?[`Включены с другими настройками — №${different.join(', ')}.`]:[]),
   ...(off.length?[`Выключены — №${off.join(', ')}.`]:[]),

@@ -1,4 +1,5 @@
 import { processResearchApply } from '../research-apply.js';
+import {processReserve} from '../reserve-apply.js';
 import { processBuyChances } from '../buy-chances.js';
 import { checkDailySlots } from '../daily-slots.js';
 import { dailyResearch } from '../daily-research.js';
@@ -27,6 +28,7 @@ export default queue.handleNodeCallback(async message=>{
   return;
  }
  const deps={...runtime(),enqueue,key:process.env.GIFT_SATELLITE_API_KEY};
+ if(message.kind==='reserve-check')return processReserve(message,deps);
  if(message.kind==='paper')return processPaperStep(message,deps);
  if(message.kind==='research'){
   const status=await processResearchStep(message,deps);

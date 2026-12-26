@@ -6,6 +6,7 @@ import {readSatellite} from './satellite.js';
 import {BUY_MARKETS,marketName} from './opportunities.js';
 import {VALUE_VERSION,giftKey,selectValue,priceContext,valuePick,venueCosts} from './value-policy.js';
 import {paperPick} from './paper-selection.js';
+import {comparisonText,paperComparison,paperSnapshots,studyFallback} from './paper-fallback.js';
 import {allocateStudy,auditInventory,auditText,beginUniverse,evidenceFor,fullLifetime,paperPlanText,planEvidence,scanUniverse,universeStats,universeText,updateDiscovery} from './paper-universe.js';
 
 const DAY=86400000;
@@ -85,7 +86,9 @@ export async function startPaper({store,key,enqueue,reader=readSatellite,now=Dat
   next={id:randomUUID(),startedAt:now,index:0,balance,capital:state?state.startNano/1e9:balance,
     refresh:!!refresh,revision,baselineKey,baseline,targets,fees,slotCount:subs.data.length,since,
     sourceVersion:recent?research.valuationVersion:null,
-    ...(all?{universe:beginUniverse(),phase:'catalog',notify:source==='catalog'}:{})};
+    ...(all?{universe:beginUniverse(),phase:'catalog',notify:source==='catalog',
+      fallbackSnapshots:paperSnapshots([...(research?.qualified??[]),...(research?.selected??[]),
+       ...Object.values(state?.comparison?.snapshots??{}).map(fallbackSnapshot=>({fallbackSnapshot}))],now)}:{})};
   if(await store.isPaused()||since!==await store.paperSince()){next=null;return 'paused';}
   await store.savePaperJob(next);
   return 'started';
@@ -105,16 +108,23 @@ export async function readPaperSlice(target,job,{key,variantReader=readVariant,m
   marketReader(row.collection,key,fetcher,undefined,row.backdrop,row.model,{captureListings:true,parallelBooks:true})
  ]);
  if(!history?.ok||!history.complete||!Array.isArray(history.sales))return {error:'history'};
- if(!market?.ok||!Array.isArray(market.rows)||market.rows.some(r=>r.error))return {error:'market'};
- const listings=market.rows.flatMap(book=>(book.listings||[]).map(item=>({
+ const context=job.universe&&target.evaluate?evidenceFor(job,target):undefined;
+ const {shadow,quote}=context?studyFallback(row,history,market,{now,marketNow:clock(),capital:job.capital,fees:job.fees,
+  context,snapshot:job.fallbackSnapshots?.[giftKey(row)]}):{};
+ const partial=quote?.value.coverage===3;
+ if(!partial&&(!market?.ok||!Array.isArray(market.rows)||market.rows.some(r=>r.error)))return {error:'market'};
+ const listings=market.rows.filter(book=>!book.error).flatMap(book=>(book.listings||[]).map(item=>({
   ...row,market:marketName(book.market),slug:item.slug,number:item.number,price:item.price,observedAt:book.observedAt,
  }))).filter(l=>Object.hasOwn(BUY_MARKETS,l.market));
  const sales=history.sales.filter(s=>Object.hasOwn(BUY_MARKETS,marketName(s.market))).map(s=>({
   ...row,market:marketName(s.market),slug:s.slug,number:s.number??s.giftNumber??s.serialNumber??s.num??s.serial,normalizedPrice:s.normalizedPrice,soldAt:s.soldAt,currency:s.currency,
  }));
  if(job.universe){
-  const pick=target.evaluate?paperPick(row,history,market,{now,capital:job.capital,fees:job.fees,context:evidenceFor(job,target)}):{};
-  return {listings:target.observe||pick.candidate?listings:[],sales:target.observe?sales:[],evaluated:!!target.evaluate,...pick};
+  let pick=target.evaluate?paperPick(row,history,market,{now,capital:job.capital,fees:job.fees,context}):{};
+  if(quote&&(!pick.candidate||pick.candidate.value.tier==='reserve'&&quote.ceiling<=pick.candidate.ceiling))
+   pick={candidate:quote};
+  return {listings:target.observe||pick.candidate?listings:[],sales:target.observe?sales:[],evaluated:!!target.evaluate,
+   ...(shadow?{shadow}:{}),...(partial?{partial:true}:{}),...pick};
  }
  const pick=target.evaluate?valuePick(row,history,market,{now,cap:Math.min(job.capital,target.cap??Infinity),balance:job.capital,fees:job.fees,context:target.context,paperStudy:true}):{};
  return {listings,sales,...(pick.value?{candidate:{...row,...pick}}:{}),reason:pick.reason};
@@ -143,9 +153,10 @@ async function settle(job,store,token,clock,send){
   next.researchId=job.revision;next.fromValueScan=job.sourceVersion===VALUE_VERSION;
   next.rejections=Object.fromEntries([...new Set(good.map(r=>r.reason).filter(Boolean))].map(reason=>[reason,good.filter(r=>r.reason===reason).length]));
  }
- next.coverage={checked:good.length,total:slices.length};
+ next.coverage={checked:good.filter(s=>!s.partial).length,total:slices.length};
  if(job.universe){
   next.universe=universeStats(job,good);
+  next.comparison=paperComparison(good,clock());
   next.fromValueScan=true;
  }
  const saved=await store.finishPaper(next,token,job.since);
@@ -248,6 +259,7 @@ export async function paperReport(store,now=Date.now(),deps={}){
  return [paused?'Наблюдения на паузе.':progress,job&&state?'Ниже результат предыдущего обхода.':null,paperText(state),
   universeText(paused?state?.universe:await auditInventory(state?.universe,deps)),
   state?.coverage?`Полные данные по ${state.coverage.checked} из ${state.coverage.total} сочетаний последнего среза.`:null,
+  comparisonText(state?.comparison),
   rejected.length?'Причины отсева при последнем подборе\n'+rejected.join('\n'):null,
   state&&!state.fromValueScan?'Сравнение по прежней подборке и действующим слотам.':null,
   state&&now-state.lastAt>DAY?'Последний срез старше суток. Данные могут быть устаревшими.':null,

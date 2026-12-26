@@ -1,11 +1,12 @@
 import { readSatellite } from './satellite.js';
 import { readVariant } from './variants.js';
-import { LISTING_MARKETS, readCrossMarket } from './cross.js';
+import { LISTING_MARKETS, readCrossMarket,deniedBook,isTransientBookError } from './cross.js';
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
 import {valuePick,matchesVenue,supportsVenue,venueFlags,buySwitches,sameBuySwitches,knownBuySwitches} from './value-policy.js';
 import {limitPick} from './limit-value.js';
-import {isPartialFree,samePartialSlot,overlapsPartial,unfilteredPartial} from './partial-plan.js';
+import {fallbackPick} from './fallback-pricing.js';
+import {isPartialFree,samePartialSlot,overlapsPartial,unfilteredPartial,partialSlotSnapshot} from './partial-plan.js';
 
 export const BASE_PORTFOLIO = [
   {slot:1,original:'Xmas Stocking',collection:'Xmas Stocking',model:'Bloody',ceiling:19.89,minWeek:8},
@@ -99,6 +100,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(backdrop!=='Black')throw new Error('BLACK_ONLY_PLAN_REQUIRED');
   const useValue=plan.pricing==='value';
   const limitMode=plan.limitMode===true;
+  const fallback=limitMode&&plan.fallbackAllowed===true;
   if(limitMode&&(!useValue||plan.partial!==true||!plan.subscriptionId||plan.minDay!==0||plan.minWeek!==3||
     !Number.isFinite(plan.ceiling)||plan.ceiling<=0))throw Error('INVALID_VALUE_TARGET');
   if(plan.paperOnly||plan.value?.paperOnly)throw Error('PAPER_ONLY');
@@ -132,26 +134,44 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(slot.portalsAutobuy===true&&!same(slot.modelNames,[plan.model])&&!approvedReplacement)throw new Error('ACTIVE_MODELS_CHANGED');
   if(slot.portalsAutobuyQuantity>1)throw new Error('SLOT_QUANTITY_CHANGED');
   const now=Date.now();
-  const history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:useValue?36:100,
-    excludeRetiredMarkets:true,...(useValue?{valueHistory:true,now}:{})});
+  let history;
+  try{
+    history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:useValue?36:100,
+      excludeRetiredMarkets:true,...(useValue?{valueHistory:true,now}:{})});
+  }catch(error){
+    if(['TimeoutError','AbortError'].includes(error?.name)||error?.message==='fetch failed')throw Error('TEMPORARY_MARKET_UNAVAILABLE');
+    throw error;
+  }
+  if([401,403].includes(history?.status))throw Error('MARKET_ACCESS_DENIED');
+  if(isTransientBookError('HTTP_'+history?.status))throw Error('TEMPORARY_MARKET_UNAVAILABLE');
   if(!history?.ok||!history.complete)throw new Error('EXACT_SALES_UNAVAILABLE');
   const weak=history.week.count<plan.minWeek||history.day.count<(limitMode?0:plan.minDay||2)||!Number.isFinite(history.week.q1)||
      (plan.pricing==='competitive'&&!Number.isFinite(history.day.q1));
-  let market,valued;
+  let market,valued,detail;
+  const pricingInfo={};
   if(useValue&&!weak){
     const balance=Number(profileResponse.data.tonBalance);
     if(!Number.isFinite(balance)||balance<0)throw Error('INVALID_BALANCE');
     if(!balance)return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
-    market=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model,{captureListings:true});
-    const pick=limitMode?limitPick:valuePick;
-    valued=pick(plan,history,market,{balance,now,cap:plan.ceiling,venue:plan.venue,allowWatch:plan.allowWatch===true});
+    market=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model,{captureListings:true,...(fallback?{retryMissing:true}:{})});
+    if(deniedBook(market))throw Error('MARKET_ACCESS_DENIED');
+    const pick=fallback?fallbackPick:limitMode?limitPick:valuePick;
+    valued=pick(plan,history,market,{balance,now,marketNow:Date.now(),cap:plan.ceiling,venue:plan.venue,
+      allowWatch:plan.allowWatch===true,explain:reason=>{detail=reason;}});
+    if(valued.snapshot&&valued.value?.coverage===4)pricingInfo.fallbackSnapshot=valued.snapshot;
+    if(valued.value?.fallbackMode)pricingInfo.fallbackMode=valued.value.fallbackMode;
+    if(valued.value?.missingMarket)pricingInfo.missingMarket=valued.value.missingMarket;
+    if(['TEMPORARY_MARKET_UNAVAILABLE','MARKET_ACCESS_DENIED'].includes(valued.reason))throw Error(valued.reason);
+    if(!valued.value&&market?.rows?.some(r=>isTransientBookError(r?.error)))throw Error('TEMPORARY_MARKET_UNAVAILABLE');
+    if(!valued.value&&detail==='UNKNOWN_ROUTE_COSTS')throw Error('EXACT_MARKET_UNAVAILABLE');
     if(!valued.value&&!['INSUFFICIENT_UNIQUE_SALES','NO_VERIFIED_VENUE','NO_SUPPORTED_VENUE','NO_REPEATED_FOLLOW_THROUGH'].includes(valued.reason)){
       throw Error(valued.reason==='EXACT_MARKET_UNAVAILABLE'?valued.reason:'EXACT_SALES_UNAVAILABLE');
     }
   }
   if(weak||useValue&&!valued.value){
-    if(useValue&&!planned)return {slot:slotNumber,changed:false,reason:'NO_VERIFIED_VENUE'};
-    if(slot.portalsAutobuy!==true)return {slot:slotNumber,changed:false,reason:'INSUFFICIENT_EXACT_SALES'};
+    const diagnostic=fallback?{detail:weak?'INSUFFICIENT_EXACT_SALES':detail??valued?.reason}:{};
+    if(useValue&&!planned)return {slot:slotNumber,changed:false,reason:'NO_VERIFIED_VENUE',...diagnostic};
+    if(slot.portalsAutobuy!==true)return {slot:slotNumber,changed:false,reason:'INSUFFICIENT_EXACT_SALES',...diagnostic};
     const [latest,account]=await Promise.all([readSatellite('/user/subscriptions',{},key,'token',fetcher),
       useValue||plan.partial?readSatellite('/user/me',{},key,'token',fetcher):null]);
     if((useValue||plan.partial)&&(!account.ok||!Number.isFinite(Number(account.data?.tonBalance))||account.data?.isAutobuyEnabled!==true))throw Error('ACCOUNT_REREAD_FAILED');
@@ -172,10 +192,12 @@ export async function applyPortfolioSlot(slotNumber, key, {
     if(!saved||saved.portalsAutobuy!==false||saved.portalsAutobuyQuantity!==0||
        plan.partial===true&&(saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||
         !same(saved.backdropNames,['Black'])||!sameBuySwitches(saved,body)))throw new Error('DISABLE_NOT_VERIFIED');
-    return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,disabled:true,reason:'INSUFFICIENT_EXACT_SALES'};
+    return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,disabled:true,reason:'INSUFFICIENT_EXACT_SALES',
+      ...(plan.partial?{disabledSnapshot:partialSlotSnapshot(saved)}:{})};
   }
   market??=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model);
-  if(!market?.ok||market.model!==plan.model||market.backdrop!==backdrop||!Array.isArray(market.rows)||market.rows.length!==LISTING_MARKETS.length)
+  const validatedPartial=fallback&&valued?.value?.coverage===3&&valued.value.market===plan.venue;
+  if((!market?.ok&&!validatedPartial)||market.model!==plan.model||market.backdrop!==backdrop||!Array.isArray(market.rows)||market.rows.length!==LISTING_MARKETS.length)
     throw new Error('EXACT_MARKET_UNAVAILABLE');
   const floors=market.rows.map(row=>Number(row.floor)).filter(value=>Number.isFinite(value)&&value>0);
   if(!floors.length)throw new Error('EXACT_MARKET_EMPTY');
@@ -211,8 +233,13 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if(current.portalsAutobuy===true&&current.collectionName===plan.collection&&
      (!useValue||matchesVenue(current,plan.venue)&&current.portalsAutobuyQuantity===1)&&
      Math.abs(Number(current.portalsAutobuyMaxPrice)-price)<.001&&same(current.modelNames,[plan.model])&&same(current.backdropNames,[backdrop]))
-    return {slot:slotNumber,changed:false,reason:'ALREADY_SET',price};
-  await beforeWrite({price});
+    return {slot:slotNumber,changed:false,reason:'ALREADY_SET',price,...pricingInfo};
+  if(validatedPartial){
+    const checkAt=Date.now();
+    if(checkAt-valued.snapshot.observedAt>900000||market.rows.some(r=>!r.error&&checkAt-r.observedAt>120000))
+      throw Error('TEMPORARY_MARKET_UNAVAILABLE');
+  }
+  await beforeWrite({price,slots:latestSlots.data});
   await writeSubscription(current._id,body,key,fetcher);
   // Retry only the GET of an unchanged old snapshot. A different live
   // order, unexpected venue or uncertain write must never trigger a PUT.
@@ -227,11 +254,11 @@ export async function applyPortfolioSlot(slotNumber, key, {
        (!plan.partial||sameBuySwitches(saved,body)&&unfilteredPartial(saved)))break;
     if(!saved||ms===2400||!samePartialSlot(saved,current))throw new Error('PORTFOLIO_WRITE_NOT_VERIFIED');
   }
-  return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,backdrop,price,floor,
+  return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,backdrop,price,floor,...pricingInfo,
     daySales:valued?.value.day??history.day.count,weekSales:valued?.value.week??history.week.count,balance};
 }
 
-export const isMissingMarketData = error => ['EXACT_MARKET_UNAVAILABLE','EXACT_MARKET_EMPTY','EXACT_SALES_UNAVAILABLE'].includes(error?.message);
+export const isMissingMarketData = error => ['EXACT_MARKET_UNAVAILABLE','EXACT_MARKET_EMPTY','EXACT_SALES_UNAVAILABLE','TEMPORARY_MARKET_UNAVAILABLE'].includes(error?.message);
 
 export async function applyPortfolio(key, options={}) {
   const result={checked:0,changed:0,skipped:0,details:[]};
@@ -250,13 +277,17 @@ export async function applyPortfolio(key, options={}) {
     }
     result.checked++;
     if(row.changed)result.changed++;else result.skipped++;
+    if(selected.length===1&&row.fallbackSnapshot)result.fallbackSnapshot=row.fallbackSnapshot;
     if(plan.partial===true&&selected.length===1&&row.changed){
-      if(row.disabled)result.disabled=true;
+      if(row.disabled){
+        result.disabled=true;
+        if(row.disabledSnapshot)result.disabledSnapshot=row.disabledSnapshot;
+      }
       else result.lastPrice=row.price;
     }
     result.details.push(row.changed
       ? row.disabled ? `#${row.slot} ${row.collection} / ${row.model}: выключен — мало точных продаж`
-      : `#${row.slot} ${row.collection} / ${row.model} / ${row.backdrop}: ${row.price.toFixed(2)} TON; ${row.daySales}/${row.weekSales} продаж`
+      : `#${row.slot} ${row.collection} / ${row.model} / ${row.backdrop}: ${row.price.toFixed(2)} TON; ${row.daySales}/${row.weekSales} продаж${row.missingMarket?' · 3/4 без '+row.missingMarket:''}${row.fallbackMode?.includes('lower')?' · снижена цена выхода':''}`
       : `#${row.slot} ${plan.collection} / ${plan.model}: ${partialNotes[row.reason]??row.reason}`);
     if (options.onProgress) await options.onProgress({ ...result, details:[...result.details] });
   }

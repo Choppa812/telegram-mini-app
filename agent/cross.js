@@ -3,10 +3,24 @@ export const LISTING_MARKETS = Object.freeze(['tg', 'portals', 'mrkt', 'onchain'
 export const isRetiredMarket = market => typeof market==='string' && market.toLowerCase()==='tonnel';
 import { fetchReadWithRetry } from './read-retry.js';
 
-export async function readCrossMarket(collection, key, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), backdrop = 'Black', model = '', {captureListings=false,parallelBooks=false,oneBook} = {}) {
+const temporary=new Set(['NETWORK_OR_TIMEOUT','HTTP_429','HTTP_500','HTTP_502','HTTP_503','HTTP_504']);
+export const isTransientBookError=error=>temporary.has(error);
+export const deniedBook=market=>market?.rows?.some?.(row=>['HTTP_401','HTTP_403'].includes(row?.error))===true;
+
+export async function readCrossMarket(collection, key, fetcher = fetch, pause = ms => new Promise(resolve => setTimeout(resolve, ms)), backdrop = 'Black', model = '', {captureListings=false,parallelBooks=false,oneBook,retryMissing=false} = {}) {
   if (typeof collection !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(collection) || !key) throw new Error('INVALID_CROSS_REQUEST');
   if (typeof backdrop !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(backdrop)) throw new Error('INVALID_BACKDROP');
   if (model && (typeof model !== 'string' || !/^[^\p{C}\\/]{1,80}$/u.test(model))) throw new Error('INVALID_MODEL');
+  if(retryMissing&&!oneBook){
+    const result=await readCrossMarket(collection,key,fetcher,pause,backdrop,model,{captureListings,parallelBooks});
+    const failed=result.rows.filter(row=>row.error);
+    if(failed.length!==1||!isTransientBookError(failed[0].error))return result;
+    // Retry just the incomplete read. A successful empty book has different
+    // semantics and must not be refilled using stale offers.
+    await pause(failed[0].error==='HTTP_429'?3000:1000);
+    const retry=await readCrossMarket(collection,key,fetcher,pause,backdrop,model,{captureListings,oneBook:failed[0].market});
+    return {...result,ok:retry.ok,rows:result.rows.map(row=>row===failed[0]?retry.rows[0]:row)};
+  }
   if(parallelBooks){
     // Independent rate limits per marketplace. Each worker includes its
     // cooldown before another query for the same venue is possible.

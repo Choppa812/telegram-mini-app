@@ -1,6 +1,7 @@
 import {applyPortfolio, BASE_PORTFOLIO, loadPortfolio} from './portfolio.js';
 import {dailyReport} from './control.js';
 import {createHash} from 'node:crypto';
+import {deferOrder,scheduleReserve} from './reserve-apply.js';
 
 const dayOf = date => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
 
@@ -58,9 +59,13 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         }
         // The bid lease still protects the published plan. Advance the price
         // guard only after the provider has confirmed a write by re-reading.
-        if(plan?.partial&&row.partial&&step.changed){
-          if(step.disabled)row.partialSkipped=true;
-          else if(Number.isFinite(step.lastPrice)&&step.lastPrice>0)row.partialPrice=step.lastPrice;
+        if(plan?.partial&&row.partial&&(step.changed||step.fallbackSnapshot)){
+          if(step.disabled){
+            row.partialSkipped=true;
+            if(step.disabledSnapshot&&deferOrder(plan,row,'INSUFFICIENT_EXACT_SALES',Date.now(),step.disabledSnapshot))
+              step.details.push(`№${row.slot} — после пересчёта проверю утверждённые запасные варианты.`);
+          }else if(Number.isFinite(step.lastPrice)&&step.lastPrice>0)row.partialPrice=step.lastPrice;
+          if(step.fallbackSnapshot)row.fallbackSnapshot=step.fallbackSnapshot;
           await store.saveActiveResearchPlan(plan);
         }
         state={...state,index:state.index+1,pendingWrite:false,checked:state.checked+step.checked,
@@ -70,6 +75,7 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         onProgress(state);
       }
       if(state.index===rows.length){
+        if(plan?.reservePolicy&&!await store.isPaused())await scheduleReserve(plan,enqueue);
         const details=state.details.slice(-9);
         if(blocked)details.push('Проверены только ранее подтверждённые слоты. Остальные не изменялись. /applystatus — сверка.');
         if(state.uncertain?.length)details.push('Проверьте неподтверждённые записи в /positions: '+state.uncertain.join(', '));

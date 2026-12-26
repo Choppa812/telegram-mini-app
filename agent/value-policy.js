@@ -95,6 +95,8 @@ export function valueLabel(v){
 export function valueDetail(v){
  if(v.mode==='limit')return [
   valueLabel(v),`Разных номеров за 24 ч / 7 дн. — ${v.day} / ${v.week}. На площадке за неделю — ${v.routeWeek}. По цене выхода или выше — ${v.demand}.`,
+  ...(v.coverage===3?[`Предложения 3/4, нет ответа от ${v.missingMarket}. Увеличен запас после комиссий.`]:[]),
+  ...(v.fallbackMode?.includes('lower')?[`Ориентир продажи снижен с ${v.baseExit.toFixed(2)} до ${v.exit.toFixed(2)} TON по подтверждённым сделкам.`]:[]),
   `По ставке или дешевле за неделю — ${v.entries}. Последующий спрос за 24 / 72 ч — ${v.hits24} / ${v.hits72}.`,
   ...(Number.isSafeInteger(v.entries30)?[`За 30 дней сопоставимых цен в лимите — ${v.entries30}. Из них с последующим спросом за 72 ч — ${v.hits30}.`]:[]),
   `Ориентир продажи ${v.exit.toFixed(2)} TON. Покупка ${+(v.buyFee*100).toFixed(2)}%, продажа ${+(v.sellFee*100).toFixed(2)}%, прочие ${v.transfer} TON. Расчётный запас ${v.net.toFixed(2)} TON.`

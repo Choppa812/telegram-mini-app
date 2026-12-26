@@ -2,6 +2,7 @@
 // an inactive order or assumes authority over a manually configured order.
 import {matchesPlan,sameGift} from './apply-status.js';
 import {BUY_MARKETS} from './opportunities.js';
+import {validPartialCoverage} from './fallback-pricing.js';
 import {VALUE_VERSION,giftKey,supportsVenue,venueFlags,sameBuySwitches,knownBuySwitches,buySwitches} from './value-policy.js';
 
 const DAY=86400000;
@@ -30,7 +31,8 @@ export function isPartialResearch(run){
  return (run?.status==='insufficient'||run?.limitSearch===true&&run?.status==='completed')&&run.fullCatalog===true&&run.scope==='Black'&&
   run.valuationVersion===VALUE_VERSION&&run.collectionCaps?.['Chill Flame']===3&&
   Number.isSafeInteger(run.slotTarget)&&Array.isArray(run.selected)&&
-  run.selected.length>0&&(run.status==='insufficient'?run.selected.length<run.slotTarget:run.selected.length===run.slotTarget);
+  (run.selected.length>0||run.reserveTarget===10&&run.reserves?.length>0)&&
+  (run.status==='insufficient'?run.selected.length<run.slotTarget:run.selected.length===run.slotTarget);
 }
 
 // Keep a strict, stable fingerprint of trading fields, not display names,
@@ -58,7 +60,7 @@ export function isPartialFree(s){
 
 function validLimit(r,run){
  const v=r.value;
- if(run.limitSearch!==true||r.pricing!=='value'||!r.history?.complete||!r.market?.ok||
+ if(run.limitSearch!==true||r.pricing!=='value'||!r.history?.complete||!(r.market?.ok===true||r.fallbackAllowed===true&&validPartialCoverage(r))||
     ![7,14,30].includes(v.historyDays)||v.day<0||v.week<3||
     !Number.isSafeInteger(v.routeWeek)||v.routeWeek<2||v.routeWeek>v.week||
     !Number.isSafeInteger(v.demand)||v.demand<2||v.demand>v.routeWeek||
@@ -72,13 +74,17 @@ function validLimit(r,run){
 
 function validateResearch(run,now){
  if(!isPartialResearch(run))throw Error('PARTIAL_RESEARCH_REQUIRED');
+ if((run.reserves!==undefined||run.reserveTarget!==undefined)&&
+   (run.reserveTarget!==10||run.limitSearch!==true||!Array.isArray(run.reserves)||run.reserves.length>10))throw Error('INVALID_VALUE_TARGET');
+ const candidates=[...run.selected,...(run.reserves||[])];
  const fresh=t=>Number.isFinite(t)&&t<=now&&now-t<=DAY;
- if(!Number.isFinite(now)||!fresh(run.finishedAt)||run.selected.some(r=>!fresh(r?.checkedAt)))
+ if(!Number.isFinite(now)||!fresh(run.finishedAt)||candidates.some(r=>!fresh(r?.checkedAt)))
   throw Error('PARTIAL_RESEARCH_EXPIRED');
  const seen=new Set();
- for(const r of run.selected){
+ for(const r of candidates){
   if(r.backdrop!=='Black')throw Error('BLACK_ONLY_PLAN_REQUIRED');
   if(r.paperOnly||r.value?.paperOnly)throw Error('PAPER_ONLY');
+  if(r.fallbackAllowed&&run.reserveTarget!==10)throw Error('INVALID_VALUE_TARGET');
   if(!validName(r.collection)||!validName(r.model)||!supportsVenue(r.value?.market)||
      !positive(r.ceiling)||!positive(r.value.price)||r.ceiling>r.value.price||
      !Number.isSafeInteger(r.value.day)||!Number.isSafeInteger(r.value.week)||
@@ -87,6 +93,14 @@ function validateResearch(run,now){
   if(seen.has(giftKey(r)))throw Error('PARTIAL_DUPLICATE');
   seen.add(giftKey(r));
  }
+}
+
+export function bidTerms(row){
+ return {collection:row.collection,model:row.model,backdrop:'Black',ceiling:row.ceiling,
+  ...(row.value.mode==='limit'?{limitMode:true,minDay:0,minWeek:3}:{minDay:2,minWeek:8}),
+  ...(row.fallbackAllowed===true?{fallbackAllowed:true,...(row.fallbackSnapshot?{fallbackSnapshot:row.fallbackSnapshot}:{})}:{}),
+  pricing:'value',venue:row.value.market,allowWatch:row.value.watch===true,
+  partial:true,manualActivation:true,preserveExisting:false,partialFlags:venueFlags(row.value.market)};
 }
 
 // A subscription for every model or multiple filters may also buy the gift.
@@ -113,6 +127,7 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
  // reordering. Writes use subscriptionId exclusively.
  const number=new Map(run.slots.map((s,i)=>[s._id,i+1]));
  const active=run.slots.filter(s=>s.portalsAutobuy);
+ if(run.reserves?.some(r=>active.some(s=>overlapsPartial(s,r))))throw Error('PARTIAL_DUPLICATE');
  let chill=active.filter(s=>s.collectionName==='Chill Flame').length;
  if(chill>3)throw Error('COLLECTION_LIMIT');
  const rules=activeRules(previous);
@@ -159,12 +174,10 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
  const additions=pairs.map(({row,slot})=>{
   slot??=rest.shift();
   return {slot:number.get(slot._id),subscriptionId:slot._id,original:slot.collectionName,
-   collection:row.collection,model:row.model,backdrop:'Black',ceiling:row.ceiling,
-   ...(row.value.mode==='limit'?{limitMode:true,minDay:0,minWeek:3}:{minDay:2,minWeek:8}),
-   pricing:'value',venue:row.value.market,allowWatch:row.value.watch===true,
-   partial:true,manualActivation:true,preserveExisting:false,partialFlags:venueFlags(row.value.market),
+   ...bidTerms(row),
    replaces:partialSlotSnapshot(slot)};
  }).sort(bySlot);
  return {rows:[...retained,...additions].sort(bySlot),additions,retained,matched,skipped,unmanaged,
+  ...(run.reserveTarget===10?{reserves:run.reserves.map(bidTerms)}:{}),
   free:available.length-additions.length};
 }

@@ -4,6 +4,8 @@ import { blockedNotice, failureCode, matchesPlan, sameGift as fits } from './app
 import {researchToken,confirmationText,sameResearchSlots,slotTarget,checkedPartial,partialError,summarizePartial} from './research-confirmation.js';
 import {isPartialResearch} from './partial-plan.js';
 import { VALUE_VERSION, supportsVenue,venueFlags } from './value-policy.js';
+import {hasReserveScope} from './research-confirmation.js';
+import {deferOrder,missingRead,reservePolicy,sameInventory,scheduleReserve} from './reserve-apply.js';
 export {resumeVerifiedPlan} from './research-recovery.js';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export function assignResearchSlots(selected,slots){
@@ -65,7 +67,7 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   const partial=isPartialResearch(research);
   if(!partial&&(research?.limitSearch||research?.selected?.some(r=>r.value?.mode==='limit')))throw Error('FRESH_FULL_RESEARCH_REQUIRED');
   if(!partial&&(research?.scope!=='Black'||research?.collectionCaps?.['Chill Flame']!==3||research?.status!=='completed'||research.selected?.length!==slotTarget(research)))throw Error('FRESH_FULL_RESEARCH_REQUIRED');
-  if(partial&&!research.partialPreview?.additions?.length)return confirmationText(research,now);
+  if(partial&&!research.partialPreview?.additions?.length&&!hasReserveScope(research))return confirmationText(research,now);
   if(research.valuationVersion===VALUE_VERSION&&research.selected.some(row=>!row.value||!Number.isFinite(row.checkedAt)||now<row.checkedAt||now-row.checkedAt>86400000))
     return 'Данные подбора устарели. Запустите новый анализ. Слоты не менялись.';
   if(existing?.id===research.id)return 'Этот портфель уже применён. Проверьте /positions.';
@@ -85,17 +87,22 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   if(partial){
    try{
     const mapping=checkedPartial(research,response.data,existing,now);
-    if(!mapping.additions.length||!same(summarizePartial(mapping),research.partialPreview))throw Error('PARTIAL_SLOTS_CHANGED');
+    if((!mapping.additions.length&&!hasReserveScope(research))||!same(summarizePartial(mapping),research.partialPreview))throw Error('PARTIAL_SLOTS_CHANGED');
     // Publish previous rules and the authorized additions together. Only
     // additions are queued. Retained orders never enter the write loop.
     plan={id:research.id,status:'applying',partial:true,index:0,approvalToken:confirmation,rows:mapping.rows,
       additions:mapping.additions.map(r=>r.subscriptionId),retained:mapping.retained.length,results:[]};
+    if(research.reserveTarget===10){
+     plan.reservePolicy=reservePolicy(research,mapping,confirmation);
+     if(!plan.additions.length)plan.status='completed';
+    }
    }catch(error){return partialError(error);}
   }else plan={id:research.id,status:'applying',index:0,rows:assignResearchSlots(research.selected,response.data),results:[]};
   if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
   // Publish the canonical plan before the first financial write. Daily uses it
   // instead of the legacy environment plan, so it cannot restore old models.
   await store.saveActiveResearchPlan(plan);
+  if(plan.status==='completed')return `Подтверждены только запасные варианты — ${plan.reservePolicy.terms.candidates.length}. Действующие ставки сохранены.`;
   await store.releaseCatalogLease(lease);
   await enqueue('catalog-scan',{kind:'research-apply',run:plan.id,index:0},{idempotencyKey:'apply:'+plan.id+':0',retentionSeconds:604800});
   if(partial)return `Частичный план подтверждён. Новых ставок к проверке — ${plan.additions.length}. Действующие ставки не меняю. Перед каждой записью сверю рынок, баланс и паузу.`;
@@ -108,8 +115,10 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
 export async function processResearchApply(message,{store,key,send,enqueue,apply=applyPortfolioSlot,accountReader=readSatellite}){
  const lease=await store.acquireCatalogLease();if(!lease)throw Error('BUSY');
  try{
-  const plan=await store.getActiveResearchPlan();if(!plan||plan.id!==message.run||plan.status!=='applying')return;
+  const plan=await store.getActiveResearchPlan();if(!plan||plan.id!==message.run)return;
   if(await store.isPaused())return;
+  if(plan.status==='completed')return scheduleReserve(plan,enqueue);
+  if(plan.status!=='applying')return;
   if(plan.index===message.index){
    const row=plan.partial?plan.rows.find(r=>r.subscriptionId===plan.additions[plan.index]):plan.rows[plan.index];
    if(!row||plan.partial&&(!row.partial||row.preserveExisting||row.partialSkipped))throw Error('INVALID_APPLICATION_TARGET');
@@ -122,8 +131,9 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
    if(plan.inFlight===plan.index){await block('INTERRUPTED','write');return;}
    // Only the pre-write hook can cross the boundary from reads to a PUT.
    // Persist first, then recheck pause. A lost response must never re-arm a bid.
-   const beforeWrite=async({price}={})=>{
+   const beforeWrite=async({price,slots}={})=>{
     if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
+    if(plan.reservePolicy&&(Date.now()>=plan.reservePolicy.terms.expiresAt||slots&&!sameInventory(plan,slots)))throw Error('SLOT_CHANGED');
     if(plan.partial&&price!==undefined){
      if(!Number.isFinite(price)||price<=0||price>row.ceiling)throw Error('INVALID_PRICE');
      plan.inFlightPrice=price;
@@ -137,28 +147,35 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
     if(error?.message==='AUTOMATION_PAUSED'){delete plan.inFlight;delete plan.inFlightPrice;await store.saveActiveResearchPlan(plan);return;}
     const code=failureCode(error);
     const uncertain=plan.inFlight===plan.index||['PORTFOLIO_WRITE_NOT_VERIFIED','DISABLE_NOT_VERIFIED'].includes(code);
-    if(!uncertain&&isMissingMarketData(error)&&plan.readRetry!==plan.index){
+    if(plan.reservePolicy&&!uncertain&&missingRead(error.message)){
+     result={slot:row.slot,changed:false,reason:error.message};
+    }else if(!uncertain&&isMissingMarketData(error)&&plan.readRetry!==plan.index){
      plan.readRetry=plan.index;
      await store.saveActiveResearchPlan(plan);
      await store.releaseCatalogLease(lease);
      await enqueue('catalog-scan',{kind:'research-apply',run:plan.id,index:plan.index},
       {idempotencyKey:'apply:'+plan.id+':read-retry:'+plan.index,retentionSeconds:604800});
      return;
-    }
-    await block(code,uncertain?'write':'read');return;
+    }else{await block(code,uncertain?'write':'read');return;}
    }
    delete plan.readRetry;
+   const crossed=plan.inFlight===plan.index;
    delete plan.inFlight;
    delete plan.inFlightPrice;
    if(plan.partial){
     if(result.changed&&!result.disabled&&Number.isFinite(result.price)&&result.price>0&&result.price<=row.ceiling){
      row.partialPrice=result.price;
      row.partialFlags=venueFlags(row.venue);
-    }else row.partialSkipped=true;
+     if(result.fallbackSnapshot)row.fallbackSnapshot=result.fallbackSnapshot;
+    }else{
+     row.partialSkipped=true;
+     if(plan.reservePolicy&&!crossed&&!result.changed)deferOrder(plan,row,result.reason,Date.now());
+    }
    }
    plan.results.push(result);plan.index++;plan.status=plan.index===target?'completed':'applying';
    await store.saveActiveResearchPlan(plan);
    if(plan.status==='completed'){
+    await scheduleReserve(plan,enqueue);
     const verified=await accountReader('/user/subscriptions',{},key,'token');
     const active=verified.ok&&Array.isArray(verified.data)?plan.rows.filter(r=>verified.data.some(s=>s._id===r.subscriptionId&&matchesPlan(s,r))).length:null;
     const inactive = plan.results.filter(row=>row.disabled||['INSUFFICIENT_EXACT_SALES','NO_VERIFIED_VENUE','BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'].includes(row.reason));
@@ -167,7 +184,7 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
      plan.partial?`Частичный план обработан. Проверено новых ставок — ${target}. Подтверждено записей — ${plan.results.filter(r=>r.changed&&!r.disabled).length}. Совпадений с планом при итоговой сверке — ${active??'нет ответа API'}. Прежние ставки не перезаписывались.`:
       `Проверено ${plan.rows.length} слотов. Активных совпадений с планом: ${active??'не удалось проверить'}/${plan.rows.length}. Изменено слотов: ${plan.results.filter(row=>row.changed).length}.`,
      ...(plan.partial?plan.rows.filter(r=>!r.preserveExisting&&!r.partialSkipped).map(r=>`№${r.slot} · ${r.collection} / ${r.model} · ${r.partialPrice.toFixed(2)} TON`):[]),
-     ...reasons,'/applystatus — результат по каждой позиции. /positions — фактические настройки.',
+     ...reasons,...(plan.reservePolicy?.pending.length?[`На повторной проверке или подборе из подтверждённого запаса — ${plan.reservePolicy.pending.length}.`]:[]),'/applystatus — результат по каждой позиции. /positions — фактические настройки.',
     ].join('\n'));
    }
   }

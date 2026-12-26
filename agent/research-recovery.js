@@ -29,6 +29,7 @@ function checkpoint(plan,run,now){
   if(result.changed===true){
    if(!positive(result.price)||result.price>row.ceiling)return;
    row.partialPrice=result.price;
+   if(result.fallbackSnapshot)row.fallbackSnapshot=result.fallbackSnapshot;
    applied.set(row.subscriptionId,row);
   }else if(result.changed===false)row.partialSkipped=true;
   else return;
