@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import handler,{eligibleCheckpoint} from './reconcile-once.js';
+import handler,{eligibleCheckpoint,signedContinuation} from './reconcile-once.js';
 
 test('one-shot resume accepts only one exact blocked legacy checkpoint within its time window',()=>{
  const run={id:'a',startedAt:1,finishedAt:5,slotTarget:4};
@@ -22,5 +22,13 @@ test('HTTP requests without valid cron authorization cannot run the job',async()
  await handler({method:'GET',headers:{}},res);
  assert.equal(res.code,401);
  await handler({method:'POST',headers:{}},res);
+ assert.equal(res.code,401);
+ await handler({method:'PUT',headers:{}},res);
  assert.equal(res.code,405);
+});
+test('signed one-off rejects an invalid or expired signature',()=>{
+ const req={method:'POST',url:'/api/competitive-once',headers:{host:'gift-price-controller.vercel.app',
+  authorization:'Signature 1798270660000.'+'A'.repeat(86)}};
+ assert.equal(signedContinuation(req,1798270660000),false);
+ assert.equal(signedContinuation(req,1798270880000),false);
 });

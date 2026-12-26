@@ -1,6 +1,6 @@
 // Temporary, authenticated recovery for the single already approved legacy
 // checkpoint. No request parameters, new plans, or other failures are eligible.
-import {createHash} from 'node:crypto';
+import {createHash,verify} from 'node:crypto';
 import {sameSecret,runtime} from './runtime.js';
 import {researchToken} from './research-confirmation.js';
 import {resumeVerifiedPlan} from './research-recovery.js';
@@ -16,10 +16,23 @@ export function eligibleCheckpoint(run,plan,now,scope=checkpointScope){
  return createHash('sha256').update(JSON.stringify(identity)).digest('hex')===scope;
 }
 
+// The deployment operator's one-use public verification key is bound to
+// this exact job. The private key is ephemeral and never sent to Vercel.
+export function signedContinuation(req,now){
+ const until=1798270875602;
+ const host='gift-price-controller.vercel.app',path='/api/competitive-once';
+ if(req.method!=='POST'||req.headers.host!==host||req.url!==path||now>=until||now<until-480000)return false;
+ const match=/^Signature (\d{13})\.([a-zA-Z0-9_-]{86})$/.exec(req.headers.authorization??'');
+ if(!match||Math.abs(now-Number(match[1]))>30000)return false;
+ const key={key:Buffer.from('MCowBQYDK2VwAyEAq7aKXRkKWboZVrtmFn+j6QjSXMCbRaJm/A+9b0wFW8U=','base64'),format:'der',type:'spki'};
+ const payload=Buffer.from(JSON.stringify(['POST','https://'+host+path,checkpointScope,Number(match[1])]));
+ return verify(null,payload,key,Buffer.from(match[2],'base64url'));
+}
 export default async function reconcileOnce(req,res){
- if(req.method!=='GET')return res.status(405).end();
- if(process.env.VERCEL_ENV!=='production'||!process.env.CRON_SECRET||
-   !sameSecret(req.headers.authorization,'Bearer '+process.env.CRON_SECRET))return res.status(401).end();
+ if(!['POST','GET'].includes(req.method))return res.status(405).end();
+ if(process.env.VERCEL_ENV!=='production'||!process.env.CRON_SECRET)return res.status(401).end();
+ if(req.method==='GET'?!sameSecret(req.headers.authorization,'Bearer '+process.env.CRON_SECRET):
+   !signedContinuation(req,Date.now()))return res.status(401).end();
  try{
   const context=runtime(),{store}=context,key=process.env.GIFT_SATELLITE_API_KEY;
   if(!key||await store.isPaused())return res.status(200).json({status:'inactive'});
