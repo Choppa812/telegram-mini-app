@@ -11,7 +11,7 @@ import { VALUE_VERSION, priceContext, readModelSupply, valuePick, selectValue, v
 import {attachPartialPreview,confirmationText,previousKey,researchOptions,researchPageCount,sameResearchSlots,slotTarget} from './research-confirmation.js';
 import {isPartialResearch,isPartialFree,overlapsPartial} from './partial-plan.js';
 import {limitCandidates} from './limit-discovery.js';
-import {limitPick} from './limit-value.js';
+import {limitPick,evidenceRank} from './limit-value.js';
 import {valueOrder,venueCosts} from './value-policy.js';
 
 const identity=r=>JSON.stringify([r.collection,r.model,r.backdrop]);
@@ -97,7 +97,7 @@ export function selectAdditions(run){
  const additions=[],matched=[],seen=new Set();
  for(const r of [...run.qualified].sort((a,b)=>
    Number(a.value.watch)-Number(b.value.watch)||
-   Number(b.value.entries>0)-Number(a.value.entries>0)||
+   evidenceRank(b.value)-evidenceRank(a.value)||
    Number(a.value.mode==='limit')-Number(b.value.mode==='limit')||valueOrder(a,b))){
   if(seen.has(identity(r)))continue;
   seen.add(identity(r));
@@ -448,6 +448,16 @@ const readableReason={
  EXACT_SALES_UNAVAILABLE:'история недоступна',EXACT_MARKET_UNAVAILABLE:'предложения недоступны',
  MISSING_SERIALS:'нет номеров подарков для проверки',INVALID_PRICE:'не удалось рассчитать цену',
 };
+function entrySummary(run){
+ const added=run.partialPreview.additions;
+ const values=run.selected.filter(r=>added.some(a=>a.collection===r.collection&&a.model===r.model)).map(r=>r.value);
+ const covered=values.filter(v=>Number.isSafeInteger(v.entries30));
+ return [
+  `По цене ставки или ниже за неделю были сделки у ${values.filter(v=>v.entries>0).length} из ${added.length} новых сочетаний.`,
+  ...(covered.length?[`За 30 дней проверено ${covered.length} из ${added.length}. Сопоставимые покупки в лимите — у ${covered.filter(v=>v.entries30>0).length}. После них продажи по ориентиру за 72 ч — у ${covered.filter(v=>v.hits30>0).length}, неоднократно — у ${covered.filter(v=>v.repeated30).length}.`]:[]),
+  'Это сделки рынка с разными номерами. Исполнение и прибыль не гарантированы.'
+ ];
+}
 export function researchText(run,{offerConfirmation=true}={}){
  if(!run)return 'Подбор портфеля ещё не запущен.';
  const trials=['completed','insufficient'].includes(run.status)?trialCandidates(run.revisedAt?run.selected:run.qualified||run.selected):[];
@@ -476,7 +486,7 @@ export function researchText(run,{offerConfirmation=true}={}){
    `Состав: приоритет ${run.selected.filter(r=>r.evidence?.tier===2).length}, ограниченные данные ${run.selected.filter(r=>r.evidence?.tier===1).length}, резерв ${run.selected.filter(r=>r.evidence?.tier===0).length}.`,
    'Для резерва не подтверждён полный сценарий покупки и перепродажи по рассчитанной цене.']:[]),
   ...(supplemental&&offerConfirmation?[]:run.selected).map((r,i)=>r.value?`${i+1}. ${r.collection} / ${r.model} · ${valueLabel(r.value)} · до ${r.ceiling.toFixed(2)} TON`:`${i+1}. ${r.collection} / ${r.model} / ${r.backdrop}: до ${r.ceiling.toFixed(2)} TON; ${r.history.day.count}/${r.history.week.count} продаж${r.evidence?`; ${evidenceLabel(r.evidence.tier)}, подходящих сделок за неделю: ${r.evidence.week}`:r.opportunities?`, в пределах лимита ${r.opportunities.standard.day}/${r.opportunities.standard.week}`:''}.`),
-  ...(supplemental&&run.partialPreview.additions.length?[`По цене ставки или ниже за неделю были сделки у ${run.selected.filter(r=>r.value.entries>0&&run.partialPreview.additions.some(a=>a.collection===r.collection&&a.model===r.model)).length} из ${run.partialPreview.additions.length} новых сочетаний. Исполнение и прибыль не гарантированы.`]:[]),
+  ...(supplemental&&run.partialPreview.additions.length?entrySummary(run):[]),
   ...(trials.length?['Отдельные ставки для обсуждения. Узкий разброс цен по нескольким площадкам, расчёт до расходов на перевод.',
    ...trials.map(row=>{const {trial,standard,current}=row.opportunities; return `${row.collection} / ${row.model} / Black: ${trial.price.toFixed(2)} TON, +${trial.week-Math.max(standard.week,current.week)} исторических сделок за неделю, запас ${trial.net.toFixed(2)} TON.`;}),
    'Эти ставки требуют отдельного согласования.']:[]),

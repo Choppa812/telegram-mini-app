@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {limitPick,limitSales} from './limit-value.js';
+import {limitPick,limitSales,evidenceRank} from './limit-value.js';
 import {valuePick} from './value-policy.js';
 import {readVariant} from './variants.js';
 import {readCrossMarket} from './cross.js';
@@ -19,6 +19,25 @@ const market=(config={portals:[ask(1),ask(2)]})=>({ok:true,...target,
   return {market:name,listings,count:listings.length,floor:listings[0]?.price??null};
  })});
 const pick=(sales=week,books=market(),opts={})=>limitPick(target,history(sales),books,{...options,...opts});
+
+test('30-day comparisons distinguish a repeatable pattern from cheap old prices, without raising a cap or implying a weekly fill',()=>{
+ const older=[sale(4,200,50),sale(5,230,45),sale(6,250,51),sale(7,291,44)];
+ const base=pick(),extended=pick([...week,...older]);
+ const v=extended.value;
+ assert.equal(v.entries,0);
+ assert.equal(v.entries30,2);
+ assert.equal(v.hits30,2);
+ assert.equal(v.repeated30,true);
+ assert.equal(v.watch,true);
+ assert.ok(evidenceRank(v)>evidenceRank(base.value));
+ assert.equal(extended.ceiling,base.ceiling);
+ const unrelated=pick([...week,sale(4,280,44),sale(5,256,50,{market:'mrkt'}),sale(6,500,25)]);
+ assert.equal(unrelated.value.entries30,1);
+ assert.equal(unrelated.value.hits30,0);
+ assert.equal(evidenceRank(unrelated.value),0);
+ assert.equal(limitPick(target,history([...week,...older],14),market(),options).value.entries30,undefined);
+ assert.equal(pick([...week,...older],market(),{fees:{portals:{delayHours:42}}}).value.hits30,0);
+});
 
 test('a slower week can justify a lower owner-reviewed limit without changing strict pricing',()=>{
  assert.equal(valuePick(target,history(),market(),options).value,undefined);

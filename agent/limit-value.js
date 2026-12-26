@@ -47,6 +47,27 @@ const anchor=rows=>median(rows.map(r=>r.price));
 const near=(a,b,ratio)=>Math.max(a,b)<=Math.min(a,b)*ratio+1e-9;
 const qualified=times=>times.length>=2&&times.at(-1)-times[0]>=18*HOUR;
 
+// Use older trades for ordering only. An earlier low price followed by no
+// demand at today's intended exit does not demonstrate a viable opportunity.
+// Require a comparable price, and never match an entry with an earlier sale,
+// another venue, or a previously consumed observation.
+function replay(local,historyDays,price,exit,fair,delayHours){
+ if(historyDays!==30)return {};
+ const entries=local.filter(s=>s.price>=fair*.75&&s.price<=price);
+ const exits=local.filter(s=>s.price>=exit&&s.price<=fair*1.15);
+ const matches=subsequentDemand(entries,exits,delayHours,72);
+ return {entries30:entries.length,hits30:matches.length,repeated30:qualified(matches)};
+}
+
+export function evidenceRank(v){
+ if(v.hits72>=2)return 5;
+ if(v.hits72>0)return 4;
+ if(v.repeated30)return 3;
+ if(v.entries>0)return 2;
+ if(v.hits30>0)return 1;
+ return 0;
+}
+
 function readBooks(target,market,fees){
  if(market?.ok!==true||!matches(market,target)||!Array.isArray(market.rows)||
     market.rows.length!==LISTING_MARKETS.length)return null;
@@ -126,6 +147,7 @@ function route(book,rows,week,{now,balance,cap,historyDays,context,floor}){
    Math.min(exits.length,8)+Math.min(last.length,3)+2/book.asks.size-
    (crossCheck?2:0)-10*spread);
  return {mode:'limit',market,price,exit,net,...cost,minMargin,score,watch,crossCheck,
+   ...replay(local,historyDays,price,exit,fair,cost.delayHours),
    fair,median7,median14,median30,spread,secondLowest,competition:book.asks.size,
    day:week.filter(s=>s.time>=now-DAY).length,week:week.length,routeWeek:recent.length,
    historyDays,month:historyDays===30?rows.length:null,entries:entries.length,demand:exits.length,hits24,hits72,
@@ -149,7 +171,7 @@ export function limitPick(target,history,market,{now=Date.now(),balance,cap,venu
  const options={now,balance,cap,historyDays,context,floor};
  const choices=books.filter(book=>(venue===undefined||venue===book.name)&&depth(book,books))
    .map(book=>route(book,rows,week,options)).filter(Boolean)
-   .sort((a,b)=>Number(a.watch)-Number(b.watch)||b.score-a.score||a.market.localeCompare(b.market));
+   .sort((a,b)=>Number(a.watch)-Number(b.watch)||evidenceRank(b)-evidenceRank(a)||b.score-a.score||a.market.localeCompare(b.market));
  const value=choices[0];
  if(!value)return {reason:'NO_VERIFIED_VENUE'};
  if(value.watch&&allowWatch!==true)return {reason:'NO_REPEATED_FOLLOW_THROUGH'};
