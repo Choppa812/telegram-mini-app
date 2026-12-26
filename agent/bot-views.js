@@ -5,6 +5,7 @@ import { blockedNotice } from './apply-status.js';
 import {venueLabel} from './value-policy.js';
 import { checkedPartial, confirmationKeyboard, confirmationText, mayConfirm, partialError, researchOptions, sameResearchSlots, slotTarget, summarizePartial } from './research-confirmation.js';
 import {isPartialResearch} from './partial-plan.js';
+import {verifiedWhileBlocked} from './daily-slots.js';
 import { evidenceLabel, researchText, researchDetails } from './portfolio-research.js';
 
 const money = value => value != null && Number.isFinite(Number(value))
@@ -28,6 +29,8 @@ export async function dashboard({store,key}) {
   positions.ok ? `Баланс ${money(positions.balance)}. Ставки включены в ${positions.rows.filter(row=>row.active).length} из ${positions.rows.length} слотов.` : 'Баланс и слоты сейчас недоступны.',
   positions.ok ? `Глобальная автопокупка Gift Satellite ${positions.autobuyEnabled===true?'включена':positions.autobuyEnabled===false?'выключена':'не определена'}.` : null,
   successful?.date ? `Последний успешный пересчёт: ${dateText(successful.date)}.` : 'Данных о последнем успешном пересчёте нет.',
+  !paused&&plan?.status==='completed'?'Ежедневный пересчёт разрешён для подтверждённого плана.':null,
+  !paused&&plan?.status==='blocked'&&plan.partial?`Пока применение остановлено, к ежедневной проверке допущены только подтверждённые ставки — ${verifiedWhileBlocked(plan).length}.`:null,
   report?.status==='error' ? `Последний сбой пересчёта: ${report.reason||'причина неизвестна'}.` : null,
   report?.status==='in_progress' ? `Идёт вечерняя проверка. Обработано слотов: ${report.checked}.` : null,
   plan?.status==='blocked' ? blockedNotice(plan) : null,

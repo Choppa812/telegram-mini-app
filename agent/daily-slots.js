@@ -4,6 +4,15 @@ import {createHash} from 'node:crypto';
 
 const dayOf = date => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
 
+// An unfinished addition must never be treated as an approved live row.
+// The daily guard will independently check ID, last price and filters.
+export function verifiedWhileBlocked(plan){
+  if(plan?.status!=='blocked'||!plan.partial||!Array.isArray(plan.rows))return [];
+  return plan.rows.filter(r=>r.partial===true&&r.slot!==plan.failedSlot&&!r.partialSkipped&&r.backdrop==='Black'&&
+    r.subscriptionId&&r.partialFlags&&Number.isFinite(r.partialPrice)&&r.partialPrice>0&&r.partialPrice<=r.ceiling&&
+    (r.preserveExisting===true||plan.results?.some(v=>v.slot===r.slot&&v.changed===true&&!v.disabled)));
+}
+
 export async function checkDailySlots({message,store,send,enqueue,key,notifyOnError=false,now=new Date(),apply=applyPortfolio}) {
   const day=dayOf(now);
   if(message && message.day!==day)return {status:'expired'};
@@ -14,9 +23,10 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
   try {
     const result=await dailyReport({store,send,now,notifyOnError,cumulative:true,run:key?async({beforeWrite,onProgress})=>{
       const plan=await store.getActiveResearchPlan();
-      if(plan?.status==='blocked')return {status:'blocked',checked:0,changed:0,skipped:0,details:['Прежний план остановлен. /researchstatus — новый подбор.']};
-      if(plan && plan.status!=='completed')throw Error('INITIAL_APPLY_RUNNING');
-      const rows=(plan?.rows ?? [...BASE_PORTFOLIO,...(await store.isPortfolioEnabled()?loadPortfolio():[])]).filter(row=>(row.backdrop||'Black')==='Black');
+      const blocked=plan?.status==='blocked';
+      if(plan&&!blocked&&plan.status!=='completed')throw Error('INITIAL_APPLY_RUNNING');
+      const rows=blocked?verifiedWhileBlocked(plan):(plan?.rows ?? [...BASE_PORTFOLIO,...(await store.isPortfolioEnabled()?loadPortfolio():[])]).filter(row=>(row.backdrop||'Black')==='Black');
+      if(blocked&&!rows.length)return {status:'blocked',checked:0,changed:0,skipped:0,details:['Нет подтверждённых ставок для пересчёта. /applystatus — сверка слотов.']};
       if(!rows.length)throw Error('INVALID_PRIVATE_PORTFOLIO_PLAN');
       const inventory=createHash('sha256').update(JSON.stringify([plan?.id,rows.map(r=>[r.slot,r.subscriptionId,r.collection,r.model])])).digest('hex');
       let state=await store.getDailySlots(day);
@@ -61,6 +71,7 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
       }
       if(state.index===rows.length){
         const details=state.details.slice(-9);
+        if(blocked)details.push('Проверены только ранее подтверждённые слоты. Остальные не изменялись. /applystatus — сверка.');
         if(state.uncertain?.length)details.push('Проверьте неподтверждённые записи в /positions: '+state.uncertain.join(', '));
         return {...state,details};
       }

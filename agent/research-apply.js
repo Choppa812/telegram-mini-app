@@ -4,6 +4,7 @@ import { blockedNotice, failureCode, matchesPlan, sameGift as fits } from './app
 import {researchToken,confirmationText,sameResearchSlots,slotTarget,checkedPartial,partialError,summarizePartial} from './research-confirmation.js';
 import {isPartialResearch} from './partial-plan.js';
 import { VALUE_VERSION, supportsVenue,venueFlags } from './value-policy.js';
+export {resumeVerifiedPlan} from './research-recovery.js';
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export function assignResearchSlots(selected,slots){
  if(!selected.length||slots.length!==selected.length||
@@ -87,7 +88,7 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
     if(!mapping.additions.length||!same(summarizePartial(mapping),research.partialPreview))throw Error('PARTIAL_SLOTS_CHANGED');
     // Publish previous rules and the authorized additions together. Only
     // additions are queued. Retained orders never enter the write loop.
-    plan={id:research.id,status:'applying',partial:true,index:0,rows:mapping.rows,
+    plan={id:research.id,status:'applying',partial:true,index:0,approvalToken:confirmation,rows:mapping.rows,
       additions:mapping.additions.map(r=>r.subscriptionId),retained:mapping.retained.length,results:[]};
    }catch(error){return partialError(error);}
   }else plan={id:research.id,status:'applying',index:0,rows:assignResearchSlots(research.selected,response.data),results:[]};
@@ -121,15 +122,19 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
    if(plan.inFlight===plan.index){await block('INTERRUPTED','write');return;}
    // Only the pre-write hook can cross the boundary from reads to a PUT.
    // Persist first, then recheck pause. A lost response must never re-arm a bid.
-   const beforeWrite=async()=>{
+   const beforeWrite=async({price}={})=>{
     if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
+    if(plan.partial&&price!==undefined){
+     if(!Number.isFinite(price)||price<=0||price>row.ceiling)throw Error('INVALID_PRICE');
+     plan.inFlightPrice=price;
+    }
     plan.inFlight=plan.index;await store.saveActiveResearchPlan(plan);
     if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
    };
    let result;
    try{result=row.preserveExisting?{slot:row.slot,changed:false,reason:'PRESERVED_EXISTING',price:row.ceiling}:await apply(row.slot,key,{portfolio:plan.rows,allowManualActivation:true,allowApprovedReplacement:true,beforeWrite});}
    catch(error){
-    if(error?.message==='AUTOMATION_PAUSED'){delete plan.inFlight;await store.saveActiveResearchPlan(plan);return;}
+    if(error?.message==='AUTOMATION_PAUSED'){delete plan.inFlight;delete plan.inFlightPrice;await store.saveActiveResearchPlan(plan);return;}
     const code=failureCode(error);
     const uncertain=plan.inFlight===plan.index||['PORTFOLIO_WRITE_NOT_VERIFIED','DISABLE_NOT_VERIFIED'].includes(code);
     if(!uncertain&&isMissingMarketData(error)&&plan.readRetry!==plan.index){
@@ -144,6 +149,7 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
    }
    delete plan.readRetry;
    delete plan.inFlight;
+   delete plan.inFlightPrice;
    if(plan.partial){
     if(result.changed&&!result.disabled&&Number.isFinite(result.price)&&result.price>0&&result.price<=row.ceiling){
      row.partialPrice=result.price;

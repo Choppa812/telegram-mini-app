@@ -9,7 +9,7 @@ function setup(){
   const store={
     isPaused:async()=>state.paused,acquireBidLease:async()=>'bid',releaseBidLease:async()=>{},
     claimDay:async()=>state.done?null:'day',releaseDay:async()=>{},finishDay:async()=>{state.done=true;},
-    getActiveResearchPlan:async()=>({id:'approved',status:'completed',rows}),
+    getActiveResearchPlan:async()=>state.plan??({id:'approved',status:'completed',rows}),
     getDailySlots:async()=>structuredClone(state.slots),saveDailySlots:async(_,x)=>{state.slots=structuredClone(x);},
     getDayReport:async()=>state.result,saveDayReport:async(_,x)=>{state.result=x;},saveReport:async x=>{state.report=x;},
   };
@@ -21,6 +21,21 @@ function setup(){
     })});
   return {run,state,queue,calls,sent,rows};
 }
+
+test('a blocked partial plan allows only previously verified rows through daily checks',async()=>{
+  const f=setup();
+  for(const row of f.rows)Object.assign(row,{subscriptionId:'s'+row.slot,partial:true,partialPrice:10,
+    partialFlags:{autobuyPortals:true,autobuyTg:false,autobuyMrkt:false},preserveExisting:row.slot<=6});
+  f.state.plan={id:'approved',status:'blocked',partial:true,rows:f.rows,failedSlot:8,
+    results:[{slot:7,changed:true},{slot:8,changed:true},{slot:9,changed:false}]};
+  await f.run(undefined,async()=>assert.fail('first delivery only schedules'));
+  while(f.queue.length)await f.run(f.queue.shift(),async(_,o)=>{
+    f.calls.push(o.portfolio[0].slot);
+    return {checked:1,changed:0,skipped:0,details:[]};
+  });
+  assert.deepEqual(f.calls,[1,2,3,4,5,6,7]);
+  assert.equal(f.state.result.checked,7);
+});
 
 test('32 slots finish in separate deliveries and repeated or paused deliveries never repeat a write',async()=>{
   const f=setup();

@@ -51,6 +51,23 @@ function fixture({live=false,legacy=false,collection='Sample'}={}){
     daily:()=>applyPortfolio('test',options)};
 }
 
+test('legacy Tonnel echo cannot retrigger a bid or hide an extra live venue',async()=>{
+ const f=fixture();
+ f.state.beforeVerification=()=>{f.target.autobuyTonnel=true;};
+ const result=await f.run();
+ assert.equal(result.changed,true);
+ assert.equal(f.writes[0].autobuyTonnel,false);
+ f.plan.partialPrice=result.price;
+ assert.equal((await f.daily()).changed,0);
+ assert.equal(f.writes.length,1);
+ for(const field of ['autobuyMrkt','autobuyOther']){
+  const g=fixture();
+  g.state.beforeVerification=()=>Object.assign(g.target,{autobuyTonnel:true,[field]:true});
+  await assert.rejects(g.run(),/PORTFOLIO_WRITE_NOT_VERIFIED/);
+  assert.equal(g.writes.length,1);
+ }
+});
+
 test('approved supplemental orders use the same pricing on activation and daily review, never the default 2/8 screen',async()=>{
  const f=fixture();
  Object.assign(f.plan,{limitMode:true,minDay:0,minWeek:3,ceiling:45.13});

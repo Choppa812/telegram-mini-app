@@ -2,7 +2,7 @@
 // an inactive order or assumes authority over a manually configured order.
 import {matchesPlan,sameGift} from './apply-status.js';
 import {BUY_MARKETS} from './opportunities.js';
-import {VALUE_VERSION,giftKey,supportsVenue,venueFlags} from './value-policy.js';
+import {VALUE_VERSION,giftKey,supportsVenue,venueFlags,sameBuySwitches,knownBuySwitches,buySwitches} from './value-policy.js';
 
 const DAY=86400000;
 const validName=value=>typeof value==='string'&&value.trim().length>0;
@@ -52,7 +52,7 @@ export function partialSlotKey(slots){
 export const unfilteredPartial=s=>(s.symbolNames==null||Array.isArray(s.symbolNames)&&!s.symbolNames.length)&&
  (s.numberPattern==null||s.numberPattern==='');
 export function isPartialFree(s){
- return s?.portalsAutobuy===false&&unfilteredPartial(s)&&
+ return s?.portalsAutobuy===false&&knownBuySwitches(s)&&unfilteredPartial(s)&&
   (s.portalsAutobuyQuantity==null||[0,1].includes(s.portalsAutobuyQuantity));
 }
 
@@ -120,8 +120,8 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
  for(const slot of active){
   const old=rules.get(slot._id);
   if(!old||old.partialSkipped===true||old.backdrop!=='Black'||!positive(old.ceiling)||!unfilteredPartial(slot)||
-     !matchesPlan(slot,old)||!flags.every(k=>typeof slot[k]==='boolean')||
-     old.partial&&(old.partialPrice!==Number(slot.portalsAutobuyMaxPrice)||flags.some(k=>slot[k]!==old.partialFlags?.[k]))){
+     !matchesPlan(slot,old)||!knownBuySwitches(slot)||!buySwitches.every(k=>typeof slot[k]==='boolean')||
+     old.partial&&(old.partialPrice!==Number(slot.portalsAutobuyMaxPrice)||!sameBuySwitches(slot,old.partialFlags))){
    unmanaged.push(number.get(slot._id));
    continue;
   }

@@ -6,7 +6,7 @@ const BASE = 'https://gift-satellite.dev/api';
 export async function readPositions(key, fetcher=fetch) {
   const [slots,profile] = await Promise.all([readSatellite('/user/subscriptions',{},key,'token',fetcher),readSatellite('/user/me',{},key,'token',fetcher)]);
   if (!slots.ok || !Array.isArray(slots.data) || !profile.ok) return {ok:false,statuses:[slots.status,profile.status]};
-  return {ok:true,balance:profile.data?.tonBalance??null,limit:profile.data?.subscriptionLimit??null,autobuyEnabled:profile.data?.isAutobuyEnabled??null,rows:slots.data.map(s=>({name:s.subscriptionName??'',collection:s.collectionName,models:s.modelNames??[],backdrops:s.backdropNames??[],active:s.portalsAutobuy===true,maxPrice:s.portalsAutobuyMaxPrice,quantity:s.portalsAutobuyQuantity,markets:['Tg','Portals','Tonnel','Mrkt'].filter((name,i)=>[s.autobuyTg,s.autobuyPortals,s.autobuyTonnel,s.autobuyMrkt][i])})),writesPerformed:0};
+  return {ok:true,balance:profile.data?.tonBalance??null,limit:profile.data?.subscriptionLimit??null,autobuyEnabled:profile.data?.isAutobuyEnabled??null,rows:slots.data.map(s=>({name:s.subscriptionName??'',collection:s.collectionName,models:s.modelNames??[],backdrops:s.backdropNames??[],active:s.portalsAutobuy===true,maxPrice:s.portalsAutobuyMaxPrice,quantity:s.portalsAutobuyQuantity,markets:['Tg','Portals','Mrkt'].filter((name,i)=>[s.autobuyTg,s.autobuyPortals,s.autobuyMrkt][i]===true)})),writesPerformed:0};
 }
 
 export function positionsText(result, filter='') {

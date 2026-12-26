@@ -10,8 +10,17 @@ export const supportsVenue=venue=>Object.hasOwn(BUY_MARKETS,venue);
 export const venueFlags=venue=>({
  autobuyTg:venue==='telegram',autobuyPortals:venue==='portals',autobuyMrkt:venue==='mrkt',autobuyTonnel:false,
 });
-export const matchesVenue=(s,venue)=>supportsVenue(venue)&&Object.entries(venueFlags(venue))
- .every(([key,want])=>want?s?.[key]===true:s?.[key]===false);
+// The provider still echoes autobuyTonnel=true on subscriptions after
+// Tonnel closed. The current buy form exposes only these three switches.
+// Onchain is a quote/notification source. Never infer a buy permission.
+export const buySwitches=Object.freeze(Object.values(BUY_MARKETS));
+export function knownBuySwitches(slot){
+ return !!slot&&Object.keys(slot).every(k=>!/^autobuy/i.test(k)||buySwitches.includes(k)||
+   (k==='autobuyTonnel'?typeof slot[k]==='boolean':slot[k]===false));
+}
+export const sameBuySwitches=(slot,flags)=>knownBuySwitches(slot)&&knownBuySwitches(flags)&&
+ buySwitches.every(k=>typeof flags[k]==='boolean'&&slot[k]===flags[k]);
+export const matchesVenue=(s,venue)=>supportsVenue(venue)&&sameBuySwitches(s,venueFlags(venue));
 
 export function venueCosts(raw=process.env.VALUE_MARKET_FEES) {
  const override=raw?JSON.parse(raw):{};

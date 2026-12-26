@@ -3,7 +3,7 @@ import { readVariant } from './variants.js';
 import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
-import {valuePick,matchesVenue,supportsVenue,venueFlags} from './value-policy.js';
+import {valuePick,matchesVenue,supportsVenue,venueFlags,buySwitches,sameBuySwitches,knownBuySwitches} from './value-policy.js';
 import {limitPick} from './limit-value.js';
 import {isPartialFree,samePartialSlot,overlapsPartial,unfilteredPartial} from './partial-plan.js';
 
@@ -42,7 +42,6 @@ export function loadPortfolio(raw=process.env.PRIVATE_PORTFOLIO_PLAN) {
 
 const roundDown = number => Math.floor((number + 1e-9) * 100) / 100;
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
-const venues=['autobuyTg','autobuyPortals','autobuyMrkt','autobuyTonnel'];
 const partialNotes={
   PARTIAL_SKIPPED:'ставка не была применена, повторное включение пропущено',
   PARTIAL_INACTIVE:'ставка выключена, повторное включение пропущено',
@@ -74,7 +73,7 @@ function partialGuard(plan,slots,activate,previous){
      slot.collectionName!==plan.collection||!same(slot.modelNames,[plan.model])||!same(slot.backdropNames,['Black'])||
      !unfilteredPartial(slot)||
      !Number.isFinite(plan.partialPrice)||plan.partialPrice<=0||Number(slot.portalsAutobuyMaxPrice)!==plan.partialPrice||
-     !venues.every(k=>typeof plan.partialFlags?.[k]==='boolean'&&slot[k]===plan.partialFlags[k])||
+     !sameBuySwitches(slot,plan.partialFlags)||
      plan.venue&&!matchesVenue(slot,plan.venue))return changed();
   return null;
 }
@@ -172,7 +171,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
     const saved=verify.ok&&Array.isArray(verify.data)?verify.data.find(item=>item._id===slot._id):null;
     if(!saved||saved.portalsAutobuy!==false||saved.portalsAutobuyQuantity!==0||
        plan.partial===true&&(saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||
-        !same(saved.backdropNames,['Black'])||venues.some(k=>saved[k]!==false)))throw new Error('DISABLE_NOT_VERIFIED');
+        !same(saved.backdropNames,['Black'])||!sameBuySwitches(saved,body)))throw new Error('DISABLE_NOT_VERIFIED');
     return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,disabled:true,reason:'INSUFFICIENT_EXACT_SALES'};
   }
   market??=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model);
@@ -207,20 +206,27 @@ export async function applyPortfolioSlot(slotNumber, key, {
     modelNames:[plan.model],backdropNames:[backdrop],symbolNames:[],portalsAutobuy:true,portalsAutobuyQuantity:1,
     autobuyTg:true,autobuyPortals:true,autobuyTonnel:false,autobuyMrkt:true});
   if(useValue)Object.assign(body,venueFlags(plan.venue));
-  else if(plan.partial===true&&!activatePartial)for(const k of venues)body[k]=plan.partialFlags[k];
+  else if(plan.partial===true&&!activatePartial)for(const k of buySwitches)body[k]=plan.partialFlags[k];
+  if(!knownBuySwitches(current))throw Error('SLOT_CHANGED_DURING_ANALYSIS');
   if(current.portalsAutobuy===true&&current.collectionName===plan.collection&&
      (!useValue||matchesVenue(current,plan.venue)&&current.portalsAutobuyQuantity===1)&&
      Math.abs(Number(current.portalsAutobuyMaxPrice)-price)<.001&&same(current.modelNames,[plan.model])&&same(current.backdropNames,[backdrop]))
     return {slot:slotNumber,changed:false,reason:'ALREADY_SET',price};
-  await beforeWrite();
+  await beforeWrite({price});
   await writeSubscription(current._id,body,key,fetcher);
-  await pause(600);
-  const verify=await readSatellite('/user/subscriptions',{},key,'token',fetcher);
-  const saved=verify.ok&&Array.isArray(verify.data)?verify.data.find(item=>item._id===current._id):null;
-  if(!saved||useValue&&!matchesVenue(saved,plan.venue)||!Number.isFinite(Number(saved.portalsAutobuyMaxPrice))||saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||!same(saved.backdropNames,[backdrop])||
-     plan.partial===true&&(Number(saved.portalsAutobuyMaxPrice)!==price||venues.some(k=>saved[k]!==body[k])||!unfilteredPartial(saved))||
-     saved.portalsAutobuy!==true||saved.portalsAutobuyQuantity!==1||Math.abs(Number(saved.portalsAutobuyMaxPrice)-price)>.001)
-    throw new Error('PORTFOLIO_WRITE_NOT_VERIFIED');
+  // Retry only the GET of an unchanged old snapshot. A different live
+  // order, unexpected venue or uncertain write must never trigger a PUT.
+  for(const ms of [600,1200,2400]){
+    await pause(ms);
+    const verify=await readSatellite('/user/subscriptions',{},key,'token',fetcher);
+    const found=verify.ok&&Array.isArray(verify.data)?verify.data.filter(item=>item._id===current._id):[];
+    const saved=found.length===1?found[0]:null;
+    if(saved&&saved.portalsAutobuy===true&&saved.portalsAutobuyQuantity===1&&
+       saved.collectionName===plan.collection&&same(saved.modelNames,[plan.model])&&same(saved.backdropNames,[backdrop])&&
+       (!useValue||matchesVenue(saved,plan.venue))&&Number(saved.portalsAutobuyMaxPrice)===price&&
+       (!plan.partial||sameBuySwitches(saved,body)&&unfilteredPartial(saved)))break;
+    if(!saved||ms===2400||!samePartialSlot(saved,current))throw new Error('PORTFOLIO_WRITE_NOT_VERIFIED');
+  }
   return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,backdrop,price,floor,
     daySales:valued?.value.day??history.day.count,weekSales:valued?.value.week??history.week.count,balance};
 }

@@ -1,5 +1,5 @@
 import {readSatellite} from './satellite.js';
-import { matchesVenue,venueLabel } from './value-policy.js';
+import { matchesVenue,venueLabel,sameBuySwitches } from './value-policy.js';
 
 const reasons = {
  NO_VERIFIED_VENUE:'на указанной площадке больше нет подтверждения спроса, замена пропущена',
@@ -23,6 +23,8 @@ export function failureCode(error){
 export function blockedNotice(plan){
  const code=plan.failureCode;
  const cause=!code?'причина не была сохранена':/^UPDATE_\d{3}$/.test(code)?'ответ API '+code.slice(7):reasons[code]||reasons.UNKNOWN;
+ if(plan.partial&&code==='PORTFOLIO_WRITE_NOT_VERIFIED'&&plan.failureStage==='write')
+  return `Проверка остановилась на слоте №${plan.failedSlot}. Первое чтение API не подтвердило ставку. Повторная запись заблокирована. /checkrecovery — проверить возможность продолжения без повторного выставления.`;
  const stage=plan.failureStage==='read'?'До записи дело не дошло.':'Результат попытки нужно сверить через /applystatus.';
  return `Этот план остановлен на слоте №${plan.failedSlot??'?'} — ${cause}. ${stage} Повторная запись заблокирована. Для замены нужен новый анализ и ваше подтверждение.`;
 }
@@ -33,6 +35,9 @@ export function sameGift(s,r){
 export function matchesPlan(s,r){
  const price=Number(s?.portalsAutobuyMaxPrice);
  return s?.portalsAutobuy===true&&s.portalsAutobuyQuantity===1&&sameGift(s,r)&&(!r.venue||matchesVenue(s,r.venue))&&
+  (!r.partial||((s.symbolNames==null||Array.isArray(s.symbolNames)&&!s.symbolNames.length)&&
+    (s.numberPattern==null||s.numberPattern==='')&&(!r.partialFlags||sameBuySwitches(s,r.partialFlags))&&
+    (r.partialPrice===undefined||price===r.partialPrice)))&&
   Number.isFinite(price)&&price>0&&(r.ceiling===undefined||price<=r.ceiling);
 }
 export async function applyStatus({store,key,reader=readSatellite}){
@@ -62,6 +67,7 @@ export async function applyStatus({store,key,reader=readSatellite}){
  return [plan.partial?`Применение частичного плана ${status}. Обработано новых ставок ${plan.index}/${plan.additions.length}. Сохранено прежних в плане — ${plan.retained}.`:
   `Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
   `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
+  ...(enabledSlots.some(s=>s.autobuyTonnel===true)?['Устаревший флаг Tonnel не учитывается. Для автопокупки проверяются Telegram, Portals и MRKT.']:[]),
   ...(different.length?[`Включены с другими настройками — №${different.join(', ')}.`]:[]),
   ...(off.length?[`Выключены — №${off.join(', ')}.`]:[]),
   ...(extra.length?[`Вне плана ещё ${extra.length} слотов, включено ${extra.filter(s=>s.portalsAutobuy===true).length}.`]:[]),
