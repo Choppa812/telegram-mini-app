@@ -58,7 +58,7 @@ function uniqueSales(sales,{collection,model,now,historyDays}){
   }),unidentified};
 }
 
-function costs(config={}){
+export function costs(config={}){
   if(!config||typeof config!=='object'||Array.isArray(config)||config.blocked)return null;
   const {buyFee=BUY_FEE,sellFee=.02,transfer=0,delayHours=0}=config;
   if(![buyFee,sellFee,transfer,delayHours].every(v=>Number.isFinite(v)&&v>=0)||
@@ -69,7 +69,7 @@ function costs(config={}){
 
 // Match each cheap observation to at most one unique *later* sale. Each
 // demand event is consumed once. These observations are not simulated fills.
-function subsequentDemand(entries,exits,delayHours,hours){
+export function subsequentDemand(entries,exits,delayHours,hours){
   const matched=[];
   let next=0;
   for(const entry of entries){

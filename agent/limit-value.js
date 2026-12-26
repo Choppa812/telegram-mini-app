@@ -1,0 +1,157 @@
+// Additional proposals for owner approval. Evaluate raw, exact observations
+// again on the selected venue before applying the approved limit.
+import { LISTING_MARKETS } from './cross.js';
+import { BUY_FEE, marketName } from './opportunities.js';
+import { costs, giftSerial, subsequentDemand } from './value-strategy.js';
+import { supportsVenue, venueCosts } from './value-policy.js';
+
+const HOUR=3600000, DAY=24*HOUR;
+const positive=n=>Number.isFinite(n)&&n>0;
+const down=n=>Math.floor((n+1e-10)*100)/100;
+const collectionKey=s=>typeof s==='string'?s.normalize('NFKC').toLowerCase().replace(/[\s\p{Pd}'’]/gu,''):'';
+const validTarget=t=>t?.backdrop==='Black'&&[t.collection,t.model].every(s=>typeof s==='string'&&s.trim());
+const matches=(row,target)=>
+  (row.collection==null||collectionKey(row.collection)===collectionKey(target.collection))&&
+  (row.collectionName==null||collectionKey(row.collectionName)===collectionKey(target.collection))&&
+  (row.model==null||row.model===target.model)&&(row.modelName==null||row.modelName===target.model)&&
+  (row.backdrop==null||row.backdrop==='Black')&&(row.backdropName==null||row.backdropName==='Black');
+
+// Count identified physical instances, not transactions. Reconcile e.g.
+// Gift-00042 and giftNumber 42 even across different venues.
+function serial(row){
+ const suffix=/(?:-|^serial:)(\d+)$/.exec(giftSerial(row));
+ const fallback=row?.slug?giftSerial({...row,slug:null}):null;
+ const explicit=fallback&&Number(fallback.slice('serial:'.length));
+ const number=Number(suffix?.[1]??explicit);
+ if(explicit&&number!==explicit)return null;
+ return Number.isSafeInteger(number)&&number>0?number:null;
+}
+
+export function limitSales(target,sales,now,days=7){
+ if(!validTarget(target)||!Array.isArray(sales)||!positive(now)||!positive(days))return [];
+ const latest=new Map(),seen=new Set(),start=now-Math.min(30,days)*DAY;
+ for(const row of sales){
+  const market=marketName(row?.market),time=Date.parse(row?.soldAt),price=Number(row?.normalizedPrice);
+  if(!Number.isFinite(time)||time<start||time>now||!positive(price)||!supportsVenue(market)||
+     row.currency&&!['ton','gram'].includes(String(row.currency).toLowerCase())||!matches(row,target))continue;
+  const id=serial(row);
+  if(!id||row._id&&seen.has(row._id))continue;
+  if(row._id)seen.add(row._id);
+  if(!latest.has(id)||latest.get(id).time<time)latest.set(id,{market,time,price});
+ }
+ return [...latest.values()].sort((a,b)=>a.time-b.time);
+}
+
+const median=values=>[...values].sort((a,b)=>a-b)[Math.floor((values.length-1)/2)];
+const anchor=rows=>median(rows.map(r=>r.price));
+const near=(a,b,ratio)=>Math.max(a,b)<=Math.min(a,b)*ratio+1e-9;
+const qualified=times=>times.length>=2&&times.at(-1)-times[0]>=18*HOUR;
+
+function readBooks(target,market,fees){
+ if(market?.ok!==true||!matches(market,target)||!Array.isArray(market.rows)||
+    market.rows.length!==LISTING_MARKETS.length)return null;
+ const required=new Set(LISTING_MARKETS.map(marketName)),books=[];
+ for(const row of market.rows){
+  const name=marketName(row?.market);
+  if(!row||row.error||!required.delete(name)||!matches(row,target))return null;
+  const listings=row.listings??[],floor=row.floor;
+  if(!Array.isArray(listings)||row.count!=null&&row.count!==listings.length)return null;
+  if(!listings.length){if(floor!=null)return null;continue;}
+  if(!positive(floor)||listings.some(item=>!positive(item?.price)||!matches(item,target))||
+     floor!==Math.min(...listings.map(item=>item.price)))return null;
+  const asks=new Map();
+  for(const item of listings){
+   const number=serial(item);
+   if(number&&item.price<=floor*1.08+1e-9)asks.set(number,Math.min(item.price,asks.get(number)??Infinity));
+  }
+  const cost=supportsVenue(name)?costs(fees?.[name]??fees?.[row.market]):null;
+  books.push({name,floor,asks,cost,knownFloor:[...asks.values()].includes(floor)});
+ }
+ return books;
+}
+
+// Two distinct gifts must corroborate the ask. A second venue may confirm
+// supply, but never substitutes for sales on the chosen venue. Lower asks
+// everywhere, including Onchain, constrain the exit without raising it.
+function depth(book,books){
+ if(!book.cost||!book.knownFloor)return false;
+ if(book.asks.size>=2)return true;
+ return books.some(other=>other!==book&&other.cost&&other.knownFloor&&
+   near(book.floor,other.floor,1.15)&&
+   [...other.asks].some(([id,price])=>!book.asks.has(id)&&near(price,book.floor,1.15)));
+}
+
+function route(book,rows,week,{now,balance,cap,historyDays,context,floor}){
+ const market=book.name,cost=book.cost;
+ const local=rows.filter(s=>s.market===market),recent=week.filter(s=>s.market===market);
+ const last=recent.filter(s=>s.time>=now-3*DAY);
+ if(recent.length<2||!last.length)return;
+ // Lower medians avoid using an isolated premium as a resale target.
+ // Older observations test stability and cannot raise the weekly anchor.
+ const median7=anchor(recent),prior=local.filter(s=>s.time<now-7*DAY);
+ const fortnight=prior.filter(s=>s.time>=now-14*DAY);
+ const median14=historyDays>=14&&fortnight.length>=3?anchor([...fortnight,...recent]):null;
+ const median30=historyDays===30&&prior.length>=3?anchor(local):null;
+ const fair=Math.min(median7,anchor(last));
+ const references=[median7,median14,median30,fortnight.length>=3&&anchor(fortnight),prior.length>=3&&anchor(prior)].filter(positive);
+ if(fair<Math.max(...references)*.92||floor<fair*.85)return;
+ const exit=down(Math.min(fair,floor-.01));
+ const exits=recent.filter(s=>s.price>=exit&&s.price<=fair*1.15);
+ if(!qualified(exits.map(s=>s.time))||exits.at(-1).time<now-3*DAY)return;
+
+ // Increase the reserve on sparse books. Always size for one purchase,
+ // including the configured costs and at least the existing 3% reserve.
+ const crossCheck=book.asks.size<2;
+ const minMargin=Math.max(1.5,exit*(crossCheck||exits.length<3 ? .05 : .04));
+ const reserve=Math.max(BUY_FEE,cost.buyFee);
+ const proceeds=exit*(1-cost.sellFee)-cost.transfer;
+ const price=down(Math.min(cap,(balance-cost.transfer)/(1+reserve),floor-.5,
+   (proceeds-minMargin)/(1+reserve)));
+ const net=proceeds-price*(1+cost.buyFee);
+ if(!positive(price)||price>cap||net+1e-9<minMargin||price*(1+reserve)+cost.transfer>balance+1e-9)return;
+ const entries=recent.filter(s=>s.price<=price);
+ if(price<median7*(entries.length ? .5 : .75))return;
+ const pairs=hours=>subsequentDemand(entries,exits,cost.delayHours,hours);
+ const hits24=pairs(24).length,matched=pairs(72),hits72=matched.length;
+ const watch=!qualified(matched)||matched.at(-1)<now-3*DAY;
+ const prices=recent.map(s=>s.price).sort((a,b)=>a-b);
+ const secondLowest=prices[1];
+ const spread=Math.max(...references)/fair-1;
+ const peers=Array.isArray(context?.peerMedians)?context.peerMedians.filter(positive):[];
+ const premium=peers.length>=2?anchor(week)/median(peers)-1:null;
+ // Reward reachable entries and observed later demand. A large nominal
+ // margin caused by an unreachable budget or cap earns no extra points.
+ const score=down(10*Math.log2(1+hits72)+5*Math.log2(1+hits24)+
+   3*Math.min(2,entries.length)+10*Math.min(1,price/secondLowest)-10+
+   Math.min(exits.length,8)+Math.min(last.length,3)+2/book.asks.size-
+   (crossCheck?2:0)-10*spread);
+ return {mode:'limit',market,price,exit,net,...cost,minMargin,score,watch,crossCheck,
+   fair,median7,median14,median30,spread,secondLowest,competition:book.asks.size,
+   day:week.filter(s=>s.time>=now-DAY).length,week:week.length,routeWeek:recent.length,
+   historyDays,month:historyDays===30?rows.length:null,entries:entries.length,demand:exits.length,hits24,hits72,
+   modelSupply:context?.modelSupply??null,premium};
+}
+
+export function limitPick(target,history,market,{now=Date.now(),balance,cap,venue,allowWatch=true,fees=venueCosts(),context={}}={}){
+ if(!validTarget(target)||target.paperOnly||target.value?.paperOnly)return {reason:'INVALID_VARIANT'};
+ if(!positive(now)||!positive(balance)||!positive(cap)&&cap!==Infinity)return {reason:'INVALID_PRICE'};
+ if(history?.ok!==true||history.complete!==true||!matches(history,target)||!Array.isArray(history.valueSales)||
+    ![7,14,30].includes(history.historyDays))return {reason:'EXACT_SALES_UNAVAILABLE'};
+ const books=readBooks(target,market,fees);
+ if(!books)return {reason:'EXACT_MARKET_UNAVAILABLE'};
+ const historyDays=history.historyDays;
+ const rows=limitSales(target,history.valueSales,now,historyDays);
+ const week=rows.filter(s=>s.time>=now-7*DAY);
+ if(week.length<3)return {reason:'INSUFFICIENT_UNIQUE_SALES'};
+ const typical=anchor(week);
+ if(week.filter(s=>s.price>=typical*.5&&s.price<=typical*1.5).length<3)return {reason:'INSUFFICIENT_UNIQUE_SALES'};
+ const floor=Math.min(...books.map(book=>book.floor));
+ const options={now,balance,cap,historyDays,context,floor};
+ const choices=books.filter(book=>(venue===undefined||venue===book.name)&&depth(book,books))
+   .map(book=>route(book,rows,week,options)).filter(Boolean)
+   .sort((a,b)=>Number(a.watch)-Number(b.watch)||b.score-a.score||a.market.localeCompare(b.market));
+ const value=choices[0];
+ if(!value)return {reason:'NO_VERIFIED_VENUE'};
+ if(value.watch&&allowWatch!==true)return {reason:'NO_REPEATED_FOLLOW_THROUGH'};
+ return {ceiling:value.price,value};
+}

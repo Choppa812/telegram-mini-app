@@ -81,9 +81,14 @@ export function selectValue(rows,count){
  return out;
 }
 export function valueLabel(v){
- return `${venueLabel(v.market)} · ${v.watch?'резерв':'есть последующий спрос'}`;
+ return `${venueLabel(v.market)} · ${v.mode==='limit'?'реже · ':''}${v.watch?'резерв':'есть последующий спрос'}`;
 }
 export function valueDetail(v){
+ if(v.mode==='limit')return [
+  valueLabel(v),`Разных номеров за 24 ч / 7 дн. — ${v.day} / ${v.week}. На площадке за неделю — ${v.routeWeek}. По цене выхода или выше — ${v.demand}.`,
+  `По ставке или дешевле за неделю — ${v.entries}. Последующий спрос за 24 / 72 ч — ${v.hits24} / ${v.hits72}.`,
+  `Ориентир продажи ${v.exit.toFixed(2)} TON. Покупка ${+(v.buyFee*100).toFixed(2)}%, продажа ${+(v.sellFee*100).toFixed(2)}%, прочие ${v.transfer} TON. Расчётный запас ${v.net.toFixed(2)} TON.`
+ ].join('\n');
  const premium=Number.isFinite(v.premium)?`${(v.premium*100).toFixed(1)}%`:'недостаточно аналогов';
  return [valueLabel(v),`Разных экземпляров за сутки и неделю ${v.day} / ${v.week}. История до ${v.historyDays} дн.`,
   `Премия к другим Black в коллекции ${premium}. Тираж модели ${v.modelSupply??'неизвестен'}.`,

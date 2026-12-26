@@ -10,6 +10,7 @@ export function assignResearchSlots(selected,slots){
   new Set(slots.map(s=>s._id)).size!==slots.length)throw Error('FULL_PLAN_REQUIRED');
  if(selected.some(r=>r.backdrop!=='Black'))throw Error('BLACK_ONLY_PLAN_REQUIRED');
  if(selected.some(r=>r.value?.paperOnly||r.paperOnly))throw Error('PAPER_ONLY');
+ if(selected.some(r=>r.value?.mode==='limit'))throw Error('PARTIAL_RESEARCH_REQUIRED');
  if(selected.some(r=>r.value&&(!supportsVenue(r.value.market)||!Number.isFinite(r.ceiling)||r.ceiling<=0||r.ceiling>r.value.price)))throw Error('INVALID_VALUE_TARGET');
  if(selected.filter(r=>r.collection==='Chill Flame').length>3)throw Error('COLLECTION_LIMIT');
  const used=new Set(),assigned=[];
@@ -61,6 +62,7 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   // offers and account balance are required by applyPortfolioSlot before EVERY
   // write, including when the owner activates a morning plan in the evening.
   const partial=isPartialResearch(research);
+  if(!partial&&(research?.limitSearch||research?.selected?.some(r=>r.value?.mode==='limit')))throw Error('FRESH_FULL_RESEARCH_REQUIRED');
   if(!partial&&(research?.scope!=='Black'||research?.collectionCaps?.['Chill Flame']!==3||research?.status!=='completed'||research.selected?.length!==slotTarget(research)))throw Error('FRESH_FULL_RESEARCH_REQUIRED');
   if(partial&&!research.partialPreview?.additions?.length)return confirmationText(research,now);
   if(research.valuationVersion===VALUE_VERSION&&research.selected.some(row=>!row.value||!Number.isFinite(row.checkedAt)||now<row.checkedAt||now-row.checkedAt>86400000))

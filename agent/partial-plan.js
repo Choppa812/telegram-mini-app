@@ -27,10 +27,10 @@ export const partialErrors=Object.freeze({
 });
 
 export function isPartialResearch(run){
- return run?.status==='insufficient'&&run.fullCatalog===true&&run.scope==='Black'&&
+ return (run?.status==='insufficient'||run?.limitSearch===true&&run?.status==='completed')&&run.fullCatalog===true&&run.scope==='Black'&&
   run.valuationVersion===VALUE_VERSION&&run.collectionCaps?.['Chill Flame']===3&&
   Number.isSafeInteger(run.slotTarget)&&Array.isArray(run.selected)&&
-  run.selected.length>0&&run.selected.length<run.slotTarget;
+  run.selected.length>0&&(run.status==='insufficient'?run.selected.length<run.slotTarget:run.selected.length===run.slotTarget);
 }
 
 // Keep a strict, stable fingerprint of trading fields, not display names,
@@ -56,6 +56,20 @@ export function isPartialFree(s){
   (s.portalsAutobuyQuantity==null||[0,1].includes(s.portalsAutobuyQuantity));
 }
 
+function validLimit(r,run){
+ const v=r.value;
+ if(run.limitSearch!==true||r.pricing!=='value'||!r.history?.complete||!r.market?.ok||
+    ![7,14,30].includes(v.historyDays)||v.day<0||v.week<3||
+    !Number.isSafeInteger(v.routeWeek)||v.routeWeek<2||v.routeWeek>v.week||
+    !Number.isSafeInteger(v.demand)||v.demand<2||v.demand>v.routeWeek||
+    typeof v.watch!=='boolean'||(!v.watch&&!(v.hits72>=2))||
+    !positive(v.exit)||!positive(v.minMargin)||!positive(v.net)||!positive(run.balance)||
+    ![v.buyFee,v.sellFee,v.transfer].every(n=>Number.isFinite(n)&&n>=0)||v.buyFee>=1||v.sellFee>=1)return false;
+ const cost=r.ceiling*(1+Math.max(.03,v.buyFee))+v.transfer;
+ return cost<=run.balance+1e-8&&v.minMargin>=Math.max(1.5,v.exit*(v.crossCheck||v.demand<3?.05:.04))&&
+  v.net+1e-8>=v.minMargin&&v.exit*(1-v.sellFee)-cost+1e-8>=v.minMargin;
+}
+
 function validateResearch(run,now){
  if(!isPartialResearch(run))throw Error('PARTIAL_RESEARCH_REQUIRED');
  const fresh=t=>Number.isFinite(t)&&t<=now&&now-t<=DAY;
@@ -68,7 +82,8 @@ function validateResearch(run,now){
   if(!validName(r.collection)||!validName(r.model)||!supportsVenue(r.value?.market)||
      !positive(r.ceiling)||!positive(r.value.price)||r.ceiling>r.value.price||
      !Number.isSafeInteger(r.value.day)||!Number.isSafeInteger(r.value.week)||
-     r.value.day<2||r.value.week<8||r.value.day>r.value.week)throw Error('INVALID_VALUE_TARGET');
+     r.value.day>r.value.week||
+     (r.value.mode==='limit'?!validLimit(r,run):r.value.day<2||r.value.week<8))throw Error('INVALID_VALUE_TARGET');
   if(seen.has(giftKey(r)))throw Error('PARTIAL_DUPLICATE');
   seen.add(giftKey(r));
  }
@@ -145,7 +160,8 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
   slot??=rest.shift();
   return {slot:number.get(slot._id),subscriptionId:slot._id,original:slot.collectionName,
    collection:row.collection,model:row.model,backdrop:'Black',ceiling:row.ceiling,
-   minDay:2,minWeek:8,pricing:'value',venue:row.value.market,allowWatch:row.value.watch===true,
+   ...(row.value.mode==='limit'?{limitMode:true,minDay:0,minWeek:3}:{minDay:2,minWeek:8}),
+   pricing:'value',venue:row.value.market,allowWatch:row.value.watch===true,
    partial:true,manualActivation:true,preserveExisting:false,partialFlags:venueFlags(row.value.market),
    replaces:partialSlotSnapshot(slot)};
  }).sort(bySlot);

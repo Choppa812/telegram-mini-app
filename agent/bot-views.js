@@ -19,7 +19,9 @@ export async function dashboard({store,key}) {
   store.getResearchRun(),store.getActiveResearchPlan(),
  ]);
  const successful = report?.status==='completed' ? report : lastSuccess;
- const research = run?.finishedAt ? `Завершён ${dateText(run.finishedAt)}, подобрано ${run.selected.length}/${slotTarget(run)}.`
+ const research = run?.finishedAt ? `Завершён ${dateText(run.finishedAt)}, ${run.limitSearch&&run.partialPreview?.additions?
+  'новых ставок предложено '+run.partialPreview.additions.length:'подобрано '+run.selected.length+'/'+slotTarget(run)}.`
+  : run?.limitSearch&&run.status==='discovering'?`Обработано коллекций ${run.coverage.length}/${run.discoveryTotal??'?'}. К проверке — ${run.candidates.length}.`
   : run ? `В работе, проверено ${run.index}/${run.candidates.length} сочетаний.` : 'Данных о запуске нет.';
  return [
   paused ? 'Автонастройка на паузе.' : 'Автонастройка разрешена.',
@@ -70,6 +72,7 @@ export async function planView({store,key,page,reader=readSatellite,now=Date.now
   try{
    const summary=summarizePartial(checkedPartial(run,current,active,now));
    if(JSON.stringify(summary)!==JSON.stringify(run.partialPreview))throw Error('PARTIAL_SLOTS_CHANGED');
+   if(run.limitSearch&&page===undefined)return {text:researchText(run),options:researchOptions(run,now)};
    return {text:[body,confirmationText(run,now)].join('\n'),options:researchOptions(run,now)};
   }catch(error){return {text:partialError(error),options:{}};}
  }

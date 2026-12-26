@@ -4,6 +4,7 @@ import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
 import {valuePick,matchesVenue,supportsVenue,venueFlags} from './value-policy.js';
+import {limitPick} from './limit-value.js';
 import {isPartialFree,samePartialSlot,overlapsPartial,unfilteredPartial} from './partial-plan.js';
 
 export const BASE_PORTFOLIO = [
@@ -98,6 +99,9 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const backdrop=plan.backdrop||'Black';
   if(backdrop!=='Black')throw new Error('BLACK_ONLY_PLAN_REQUIRED');
   const useValue=plan.pricing==='value';
+  const limitMode=plan.limitMode===true;
+  if(limitMode&&(!useValue||plan.partial!==true||!plan.subscriptionId||plan.minDay!==0||plan.minWeek!==3||
+    !Number.isFinite(plan.ceiling)||plan.ceiling<=0))throw Error('INVALID_VALUE_TARGET');
   if(plan.paperOnly||plan.value?.paperOnly)throw Error('PAPER_ONLY');
   if((useValue&&!supportsVenue(plan.venue))||(!useValue&&plan.venue))throw Error('INVALID_VALUE_TARGET');
   if(plan.partialSkipped===true)return {slot:slotNumber,changed:false,reason:'PARTIAL_SKIPPED'};
@@ -132,7 +136,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:useValue?36:100,
     excludeRetiredMarkets:true,...(useValue?{valueHistory:true,now}:{})});
   if(!history?.ok||!history.complete)throw new Error('EXACT_SALES_UNAVAILABLE');
-  const weak=history.week.count<plan.minWeek||history.day.count<(plan.minDay||2)||!Number.isFinite(history.week.q1)||
+  const weak=history.week.count<plan.minWeek||history.day.count<(limitMode?0:plan.minDay||2)||!Number.isFinite(history.week.q1)||
      (plan.pricing==='competitive'&&!Number.isFinite(history.day.q1));
   let market,valued;
   if(useValue&&!weak){
@@ -140,7 +144,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
     if(!Number.isFinite(balance)||balance<0)throw Error('INVALID_BALANCE');
     if(!balance)return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
     market=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model,{captureListings:true});
-    valued=valuePick(plan,history,market,{balance,now,cap:plan.ceiling,venue:plan.venue,allowWatch:plan.allowWatch===true});
+    const pick=limitMode?limitPick:valuePick;
+    valued=pick(plan,history,market,{balance,now,cap:plan.ceiling,venue:plan.venue,allowWatch:plan.allowWatch===true});
     if(!valued.value&&!['INSUFFICIENT_UNIQUE_SALES','NO_VERIFIED_VENUE','NO_SUPPORTED_VENUE','NO_REPEATED_FOLLOW_THROUGH'].includes(valued.reason)){
       throw Error(valued.reason==='EXACT_MARKET_UNAVAILABLE'?valued.reason:'EXACT_SALES_UNAVAILABLE');
     }

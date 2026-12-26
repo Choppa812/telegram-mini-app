@@ -51,6 +51,29 @@ function fixture({live=false,legacy=false,collection='Sample'}={}){
     daily:()=>applyPortfolio('test',options)};
 }
 
+test('approved supplemental orders use the same pricing on activation and daily review, never the default 2/8 screen',async()=>{
+ const f=fixture();
+ Object.assign(f.plan,{limitMode:true,minDay:0,minWeek:3,ceiling:45.13});
+ const variantReader=async()=>({ok:true,complete:true,day:{count:0},week:{count:3,q1:50},historyDays:30,
+   valueSales:[30,50,120].map((h,i)=>({number:i+1,soldAt:new Date(Date.now()-h*3600000).toISOString(),market:'portals',normalizedPrice:50}))});
+ const marketReader=async()=>({ok:true,model:'Winter',backdrop:'Black',rows:['tg','mrkt','portals','onchain'].map(market=>market==='portals'?
+   {market,floor:50,listings:[{number:8,price:50},{number:9,price:50}]}:{market,floor:null,listings:[]})});
+ const readers={marketReader,variantReader};
+ const result=await f.run({...both,...readers});
+ assert.equal(result.price,45.13);
+ assert.equal(f.writes.length,1);
+ assert.equal(f.state.reads,3);
+ assert.equal(f.state.guards,1);
+ f.plan.partialPrice=result.price;
+ assert.equal((await f.run(readers)).changed,false);
+ assert.equal(f.writes.length,1);
+ const g=fixture();
+ Object.assign(g.plan,{limitMode:true,minDay:0,minWeek:3,ceiling:45.13});
+ g.state.beforeSecond=()=>{g.state.balance=45.2;};
+ assert.equal((await g.run({...both,...readers})).reason,'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE');
+ assert.equal(g.writes.length,0);
+});
+
 test('partial activation changes only the identified inactive slot after two inventory reads',async()=>{
   const f=fixture();
   f.state.beforeSecond=()=>f.state.slots.reverse();

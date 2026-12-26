@@ -1,6 +1,7 @@
 import { fetchReadWithRetry } from './read-retry.js';
 import { isRetiredMarket } from './cross.js';
 import { giftSerial } from './value-strategy.js';
+import { limitEvidence } from './limit-discovery.js';
 
 const BASE='https://gift-satellite.dev/api';
 const summary=rows=>{
@@ -26,10 +27,11 @@ function observedModels(items){
 
 // Read-only inventory and sales discovery. A scan is not a trading plan.
 export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>setTimeout(r,ms)),
-  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false}={}) {
+  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false,limitDiscovery=false}={}) {
   if(!key)throw new Error('API_KEY_MISSING');
   const request=async(path,body)=>{
-    await pause(1500);
+    // Same history and collection pacing as the independent catalogue scan.
+    await pause(limitDiscovery&&historyOnly?(body?600:300):1500);
     const response=await fetchReadWithRetry(new URL(BASE+path),{
       method:body?'POST':'GET',redirect:'error',headers:{Authorization:`Token ${key}`,
       Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},
@@ -80,8 +82,14 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
       const groups=new Map();
       for(const sale of sales){const k=JSON.stringify([sale.modelName,sale.backdropName]);
         if(!groups.has(k))groups.set(k,[]);groups.get(k).push(sale);}
-      row.combinations=[...groups].map(([k,items])=>({model:JSON.parse(k)[0],backdrop:JSON.parse(k)[1],
-        week:summary(items),day:summary(items.filter(s=>Date.parse(s.soldAt)>=now-86400000)),discovery:combinationSummary(items),...observedModels(items)}));
+      row.combinations=[...groups].map(([k,items])=>{
+        const [model,backdrop]=JSON.parse(k);
+        const result={model,backdrop,week:summary(items),day:summary(items.filter(s=>Date.parse(s.soldAt)>=now-86400000)),
+          discovery:combinationSummary(items),...observedModels(items)};
+        if(limitDiscovery&&row.complete&&backdrop==='Black')
+          result.limitEvidence=limitEvidence({collection:row.collection,model,backdrop},items,now);
+        return result;
+      });
       row.observedSales=sales.length;
       if(!row.complete)row.error='PAGE_LIMIT_REACHED';
     }catch(error){row.complete=false;row.error=/^(READ_HTTP_\d{3}|INVALID_ATTRIBUTES|INVALID_HISTORY|UNSORTED_HISTORY|MISSING_SALE_ID)$/.test(error.message)?error.message:'READ_FAILED';}

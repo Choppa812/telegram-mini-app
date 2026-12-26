@@ -27,8 +27,8 @@ export function checkedPartial(run,slots,active,now=Date.now()){
 }
 export function summarizePartial(result){
  const {additions,matched,retained,unmanaged,skipped,free}=result;
- return {additions:additions.map(({slot,subscriptionId,collection,model,venue,ceiling,allowWatch})=>
-  ({slot,subscriptionId,collection,model,venue,ceiling,allowWatch})),matched,skipped,free,
+ return {additions:additions.map(({slot,subscriptionId,collection,model,venue,ceiling,allowWatch,limitMode})=>
+  ({slot,subscriptionId,collection,model,venue,ceiling,allowWatch,...(limitMode?{limitMode:true}:{})})),matched,skipped,free,
   active:retained.length+unmanaged.length,unmanaged:unmanaged.length};
 }
 export function attachPartialPreview(run,active){
@@ -39,8 +39,8 @@ export function attachPartialPreview(run,active){
 }
 export function mayConfirm(run,now=Date.now()){
  if(!run||!freshResearch(run,now))return false;
- return run.status==='completed'&&run.selected?.length===slotTarget(run)||
-   isPartialResearch(run)&&!!run.partialPreview?.additions?.length;
+ if(isPartialResearch(run))return !!run.partialPreview?.additions?.length;
+ return !run.limitSearch&&run.status==='completed'&&run.selected?.length===slotTarget(run)&&!run.selected.some(r=>r.value?.mode==='limit');
 }
 export function researchOptions(run,now=Date.now()){
  if(mayConfirm(run,now))return {reply_markup:confirmationKeyboard(run)};
@@ -55,10 +55,12 @@ function partialText(run,now){
  const reasons={ACTIVE_CONFLICT:'уже есть активная ставка с другими условиями',COLLECTION_LIMIT:'достигнут лимит Chill Flame',NO_FREE_SLOT:'нет свободного слота'};
  const lines=[
   `Частичный план Black. Новых ставок — ${p.additions.length}. Действующих без изменений — ${p.active}. ${p.additions.length?'Останется свободных мест':'Свободных мест'} — ${p.free}.`,
+  run.limitSearch&&p.additions.length?`Если все пройдут повторную проверку, будут работать ${p.active+p.additions.length} из ${slotTarget(run)} слотов.`:null,
+  p.additions.some(r=>r.limitMode)?'Пометка «реже» означает меньше данных о спросе. Срок продажи может быть дольше. Расчёты доступны в «Основаниях».':null,
   p.matched.length?`Уже работают на подходящих условиях — №${p.matched.join(', ')}. Повторно их не выставляю.`:null,
   p.unmanaged?`Вне автоматического управления останется ${p.unmanaged} действующих ставок.`:null,
   ...p.skipped.map(r=>`Пропуск ${r.collection} / ${r.model} — ${reasons[r.reason]||'нет безопасного места'}.`),
-  ...p.additions.map(r=>`№${r.slot} · ${r.collection} / ${r.model} · ${venueLabel(r.venue)} · до ${r.ceiling.toFixed(2)} TON × 1${r.allowWatch?' · резерв':''}`),
+  ...p.additions.map(r=>`№${r.slot} · ${r.collection} / ${r.model} · ${venueLabel(r.venue)} · до ${r.ceiling.toFixed(2)} TON × 1${r.limitMode?' · реже':''}${r.allowWatch?' · резерв':''}`),
  ];
  if(p.additions.length)lines.push(
   p.additions.some(r=>r.allowWatch)?'Включён резерв. Повторяемость выгодной перепродажи не подтверждена.':null,
@@ -77,6 +79,7 @@ export function sameResearchSlots(run, slots) {
 
 export function researchToken(run){
  return createHash('sha256').update(JSON.stringify({id:run.id,scope:run.scope,
+  ...(run.limitSearch?{limitSearch:true,modes:run.selected.map(r=>r.value?.mode??'strict')}:{}),
   caps:run.collectionCaps,selected:run.selected.map(r=>[r.collection,r.model,r.backdrop,r.ceiling,
    ...(r.value?[r.value.market,r.value.watch,r.value.buyFee,r.value.sellFee,r.value.transfer,r.value.delayHours]:[])]),
   ...(run.slotTarget!==undefined?{slots:run.slots.map(slot=>slot._id).sort()}:{}),
@@ -85,6 +88,7 @@ export function researchToken(run){
 }
 export function confirmationText(run,now=Date.now()){
  if(isPartialResearch(run))return partialText(run,now);
+ if(run?.limitSearch&&run.status==='completed')return 'Не удалось сверить новые ставки со свободными слотами. Запустите анализ заново.';
  if(run?.status==='insufficient')return run.selected?.length?'Для этой подборки запустите свежий анализ.':'Анализ завершён. Подходящих ставок нет. Действующие слоты не менялись.';
  if(!run||run.status!=='completed'||run.selected?.length!==slotTarget(run))return 'Подбор ещё не готов: /researchstatus — состояние.';
  if(!freshResearch(run,now))return 'Подбор устарел. Дождитесь нового ежедневного анализа. Слоты не менялись.';
