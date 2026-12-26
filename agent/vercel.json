@@ -26,7 +26,7 @@
     },
     {
       "path": "/api/competitive-once",
-      "schedule": "25 19 * * *"
+      "schedule": "0 7 * * *"
     }
   ],
   "functions": {

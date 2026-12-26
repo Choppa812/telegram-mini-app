@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {processResearchApply,resumeVerifiedPlan,startResearchApply} from './research-apply.js';
 import {attachPartialPreview,previousKey,researchToken} from './research-confirmation.js';
 import {VALUE_VERSION,venueFlags} from './value-policy.js';
+import {handleRecovery} from './recovery-command.js';
 
 const clone=x=>JSON.parse(JSON.stringify(x));
 const noop=async()=>{};
@@ -88,6 +89,32 @@ test('legacy 6+26 plan resumes at the next ID after two exact reads without repl
  while(f.queue.length)await processResearchApply(f.queue.shift(),deps);
  assert.deepEqual(writes,Array.from({length:25},(_,i)=>i+3));
  assert.equal(f.plan().status,'completed');
+});
+
+test('private owner check is read-only and unauthorized chats cannot resume',async()=>{
+ const f=await setup({count:2});
+ const sent=[];
+ const ctx={...f.args,ownerId:'777',send:async message=>sent.push(message)};
+ const input={update_id:50,message:{chat:{id:777,type:'private'},from:{id:777},text:'/checkrecovery'}};
+ assert.equal(await handleRecovery(input,ctx),true);
+ assert.ok(sent[0].includes('/continueplan '+f.args.confirmation));
+ input.message.text='/continueplan '+f.args.confirmation;
+ input.message.chat.type='group';
+ assert.equal(await handleRecovery(input,ctx),false);
+ input.message.chat.type='private';
+ input.message.from.id=42;
+ assert.equal(await handleRecovery(input,ctx),false);
+ assert.equal(f.queue.length,0);
+ assert.equal(f.saved.length,0);
+});
+
+test('a late checkpoint guard failure cannot advance a verified order',async()=>{
+ const f=await setup({count:3});
+ let calls=0;
+ await f.resume({checkpointGuard:()=>++calls===1});
+ assert.equal(calls,2);
+ assert.equal(f.saved.length,0);
+ assert.equal(f.queue.length,0);
 });
 
 test('pause immediately before saving progress, or any extra active venue, prevents resuming',async()=>{
