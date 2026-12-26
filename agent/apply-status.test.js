@@ -42,3 +42,12 @@ test('status uses current provider state rather than treating all processed orde
 test('status does not fabricate a successful provider check on failure',async()=>{
  await assert.rejects(applyStatus({store:{getActiveResearchPlan:async()=>({rows:[]})},key:'test',reader:async()=>({ok:false})}),/ACCOUNT_READ_FAILED/);
 });
+test('during a live application a failed read reports progress without asserting active slots',async()=>{
+ const store={getActiveResearchPlan:async()=>({status:'applying',index:2,partial:true,additions:['a','b','c']})};
+ for(const reader of [async()=>({ok:false}),async()=>{throw Error('TIMED_OUT');}]){
+  const text=await applyStatus({store,reader});
+  assert.match(text,/обработано 2 из 3/);
+  assert.match(text,/не подтверждено/);
+  assert.doesNotMatch(text,/включено по API/);
+ }
+});

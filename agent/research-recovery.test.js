@@ -108,11 +108,9 @@ test('private owner check is read-only and unauthorized chats cannot resume',asy
  assert.equal(f.saved.length,0);
 });
 
-test('a late checkpoint guard failure cannot advance a verified order',async()=>{
+test('a late change to the approved plan cannot advance a verified order',async()=>{
  const f=await setup({count:3});
- let calls=0;
- await f.resume({checkpointGuard:()=>++calls===1});
- assert.equal(calls,2);
+ await f.resume({pause:async()=>{f.plan().rows[2].ceiling--;}});
  assert.equal(f.saved.length,0);
  assert.equal(f.queue.length,0);
 });

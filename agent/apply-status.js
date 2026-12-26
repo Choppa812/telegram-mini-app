@@ -43,8 +43,15 @@ export function matchesPlan(s,r){
 export async function applyStatus({store,key,reader=readSatellite}){
  const plan=await store.getActiveResearchPlan?.();
  if(!plan)return null;
- const response=await reader('/user/subscriptions',{},key,'token');
- if(!response.ok||!Array.isArray(response.data))throw Error('ACCOUNT_READ_FAILED');
+ let response;
+ try{response=await reader('/user/subscriptions',{},key,'token');}catch{response=null;}
+ if(!response?.ok||!Array.isArray(response.data)){
+  if(plan.status==='applying'&&Number.isSafeInteger(plan.index)){
+   const total=plan.partial?plan.additions.length:plan.rows.length;
+   return `По журналу контроллера обработано ${plan.index} из ${total}. Свежие данные Gift Satellite недоступны, число активных слотов пока не подтверждено. Повторно запускать план не нужно. /applystatus — сверить позже.`;
+  }
+  throw Error('ACCOUNT_READ_FAILED');
+ }
  const actual=new Map(response.data.map(s=>[s._id,s])),results=new Map((plan.results||[]).map(r=>[r.slot,r]));
  let active=0,chill=0;const lines=[],different=[],off=[];
  const enabledSlots=response.data.filter(s=>s.portalsAutobuy===true);

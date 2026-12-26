@@ -31,4 +31,4 @@ export function createCompetitiveOnceHandler({run=applyCompetitive,createRuntime
     if(lease)try { await store.releaseCompetitive(lease); } catch {}
   }
 }; }
-export {default} from '../reconcile-once.js';
+export default createCompetitiveOnceHandler();

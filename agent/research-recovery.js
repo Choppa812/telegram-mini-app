@@ -63,7 +63,7 @@ function checkInventory(run,slots,applied){
 }
 
 export async function resumeVerifiedPlan({store,key,enqueue,accountReader=readSatellite,
- confirmation,dryRun=false,now=Date.now(),pause=wait,checkpointGuard}){
+ confirmation,dryRun=false,now=Date.now(),pause=wait}){
  const lease=await store.acquireCatalogLease();
  if(!lease)return 'Сейчас идёт другая проверка. Повторите сверку позже.';
  let bidLease;
@@ -72,7 +72,6 @@ export async function resumeVerifiedPlan({store,key,enqueue,accountReader=readSa
   if(!bidLease)return 'Сейчас обновляются ставки. Повторите сверку позже.';
   if(await store.isPaused())return paused;
   const [plan,run]=await Promise.all([store.getActiveResearchPlan(),store.getResearchRun()]);
-  if(checkpointGuard&&!checkpointGuard(run,plan))return invalid;
   if(plan?.status!=='blocked'||plan.partial!==true||plan.failureStage!=='write'||
      plan.failureCode!=='PORTFOLIO_WRITE_NOT_VERIFIED'||!Number.isSafeInteger(plan.index)||
      plan.index<0||plan.index!==plan.inFlight||!(plan.index<plan.additions?.length))
@@ -115,7 +114,6 @@ export async function resumeVerifiedPlan({store,key,enqueue,accountReader=readSa
   if(!current||!same(current,plan)||!latest||latest.id!==run.id||
      !isPartialResearch(latest)||researchToken(latest)!==token)return invalid;
   if(!freshResearch(latest,now))return stale;
-  if(checkpointGuard&&!checkpointGuard(latest,current))return invalid;
   const next=structuredClone(plan);
   const saved=next.rows.find(r=>r.subscriptionId===row.subscriptionId);
   saved.partialPrice=price;
