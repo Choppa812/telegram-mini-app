@@ -77,6 +77,8 @@ export async function applyStatus({store,key,reader=readSatellite}){
   ...(enabledSlots.some(s=>s.autobuyTonnel===true)?['Устаревший флаг Tonnel не учитывается. Для автопокупки проверяются Telegram, Portals и MRKT.']:[]),
   ...(different.length?[`Включены с другими настройками — №${different.join(', ')}.`]:[]),
   ...(off.length?[`Выключены — №${off.join(', ')}.`]:[]),
+  ...(plan.partial&&plan.status==='completed'&&plan.rows.some(r=>r.partialSkipped&&off.includes(r.slot))?
+   [`Повторная проверка пропущенного слота без записи — /checkslot ${plan.rows.find(r=>r.partialSkipped&&off.includes(r.slot)).slot}`]:[]),
   ...(extra.length?[`Вне плана ещё ${extra.length} слотов, включено ${extra.filter(s=>s.portalsAutobuy===true).length}.`]:[]),
   ...(plan.status==='blocked'?[blockedNotice(plan)]:[]),
   ...lines,'Чтение без изменений.'].join('\n');

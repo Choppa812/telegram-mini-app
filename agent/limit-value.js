@@ -102,11 +102,11 @@ function depth(book,books){
    [...other.asks].some(([id,price])=>!book.asks.has(id)&&near(price,book.floor,1.15)));
 }
 
-function route(book,rows,week,{now,balance,cap,historyDays,context,floor}){
+function route(book,rows,week,{now,balance,cap,historyDays,context,floor,explain}){
  const market=book.name,cost=book.cost;
  const local=rows.filter(s=>s.market===market),recent=week.filter(s=>s.market===market);
  const last=recent.filter(s=>s.time>=now-3*DAY);
- if(recent.length<2||!last.length)return;
+ if(recent.length<2||!last.length){explain?.('RECENT_SALES');return;}
  // Lower medians avoid using an isolated premium as a resale target.
  // Older observations test stability and cannot raise the weekly anchor.
  const median7=anchor(recent),prior=local.filter(s=>s.time<now-7*DAY);
@@ -115,10 +115,10 @@ function route(book,rows,week,{now,balance,cap,historyDays,context,floor}){
  const median30=historyDays===30&&prior.length>=3?anchor(local):null;
  const fair=Math.min(median7,anchor(last));
  const references=[median7,median14,median30,fortnight.length>=3&&anchor(fortnight),prior.length>=3&&anchor(prior)].filter(positive);
- if(fair<Math.max(...references)*.92||floor<fair*.85)return;
+ if(fair<Math.max(...references)*.92||floor<fair*.85){explain?.('PRICE_DROP');return;}
  const exit=down(Math.min(fair,floor-.01));
  const exits=recent.filter(s=>s.price>=exit&&s.price<=fair*1.15);
- if(!qualified(exits.map(s=>s.time))||exits.at(-1).time<now-3*DAY)return;
+ if(!qualified(exits.map(s=>s.time))||exits.at(-1).time<now-3*DAY){explain?.('EXIT_DEMAND');return;}
 
  // Increase the reserve on sparse books. Always size for one purchase,
  // including the configured costs and at least the existing 3% reserve.
@@ -129,9 +129,9 @@ function route(book,rows,week,{now,balance,cap,historyDays,context,floor}){
  const price=down(Math.min(cap,(balance-cost.transfer)/(1+reserve),floor-.5,
    (proceeds-minMargin)/(1+reserve)));
  const net=proceeds-price*(1+cost.buyFee);
- if(!positive(price)||price>cap||net+1e-9<minMargin||price*(1+reserve)+cost.transfer>balance+1e-9)return;
+ if(!positive(price)||price>cap||net+1e-9<minMargin||price*(1+reserve)+cost.transfer>balance+1e-9){explain?.('NET_MARGIN');return;}
  const entries=recent.filter(s=>s.price<=price);
- if(price<median7*(entries.length ? .5 : .75))return;
+ if(price<median7*(entries.length ? .5 : .75)){explain?.('LOW_CAP');return;}
  const pairs=hours=>subsequentDemand(entries,exits,cost.delayHours,hours);
  const hits24=pairs(24).length,matched=pairs(72),hits72=matched.length;
  const watch=!qualified(matched)||matched.at(-1)<now-3*DAY;
@@ -154,7 +154,7 @@ function route(book,rows,week,{now,balance,cap,historyDays,context,floor}){
    modelSupply:context?.modelSupply??null,premium};
 }
 
-export function limitPick(target,history,market,{now=Date.now(),balance,cap,venue,allowWatch=true,fees=venueCosts(),context={}}={}){
+export function limitPick(target,history,market,{now=Date.now(),balance,cap,venue,allowWatch=true,fees=venueCosts(),context={},explain}={}){
  if(!validTarget(target)||target.paperOnly||target.value?.paperOnly)return {reason:'INVALID_VARIANT'};
  if(!positive(now)||!positive(balance)||!positive(cap)&&cap!==Infinity)return {reason:'INVALID_PRICE'};
  if(history?.ok!==true||history.complete!==true||!matches(history,target)||!Array.isArray(history.valueSales)||
@@ -168,8 +168,10 @@ export function limitPick(target,history,market,{now=Date.now(),balance,cap,venu
  const typical=anchor(week);
  if(week.filter(s=>s.price>=typical*.5&&s.price<=typical*1.5).length<3)return {reason:'INSUFFICIENT_UNIQUE_SALES'};
  const floor=Math.min(...books.map(book=>book.floor));
- const options={now,balance,cap,historyDays,context,floor};
- const choices=books.filter(book=>(venue===undefined||venue===book.name)&&depth(book,books))
+ const options={now,balance,cap,historyDays,context,floor,explain};
+ const available=books.filter(book=>(venue===undefined||venue===book.name)&&depth(book,books));
+ if(!available.length)explain?.('DEPTH');
+ const choices=available
    .map(book=>route(book,rows,week,options)).filter(Boolean)
    .sort((a,b)=>Number(a.watch)-Number(b.watch)||evidenceRank(b)-evidenceRank(a)||b.score-a.score||a.market.localeCompare(b.market));
  const value=choices[0];

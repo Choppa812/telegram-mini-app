@@ -1,0 +1,63 @@
+// A diagnostic for a single skipped addition. No write, no new plan,
+// no queue messages and no substitutions of the approved market or price.
+import {readVariant} from './variants.js';
+import {readCrossMarket} from './cross.js';
+import {readSatellite} from './satellite.js';
+import {limitPick,limitSales} from './limit-value.js';
+import {valuePick,venueLabel,supportsVenue} from './value-policy.js';
+import {samePartialSlot,isPartialFree} from './partial-plan.js';
+
+const reasons={
+ RECENT_SALES:'На выбранной площадке нужно хотя бы две продажи разных экземпляров за неделю и одну за последние 72 часа.',
+ PRICE_DROP:'Свежие цены слишком низки относительно истории продаж.',
+ EXIT_DEMAND:'Для расчётной цены перепродажи нужны две сопоставимые продажи с интервалом от 18 часов, последняя за 72 часа.',
+ NET_MARGIN:'Не хватает запаса после комиссий или доступного баланса.',
+ LOW_CAP:'Расчётная ставка слишком далека от цен сделок.',
+ DEPTH:'Недостаточно разных предложений вблизи минимальной цены выбранной площадки.',
+ INSUFFICIENT_UNIQUE_SALES:'Недостаточно сопоставимых продаж разных экземпляров.',
+ NO_REPEATED_FOLLOW_THROUGH:'Не подтвердился повторный спрос после дешёвых сделок.',
+ NO_VERIFIED_VENUE:'На одобренной площадке не подтверждены все условия покупки и перепродажи.',
+};
+export async function reviewSkipped(slot,{store,key,reader=readSatellite,historyReader=readVariant,marketReader=readCrossMarket,now=Date.now()}){
+ const plan=await store.getActiveResearchPlan();
+ const row=plan?.rows?.find(r=>r.slot===slot);
+ if(plan?.status!=='completed'||!plan.partial||!row?.partialSkipped||row.preserveExisting||row.pricing!=='value'||
+   !supportsVenue(row.venue)||row.backdrop!=='Black'||!plan.additions?.includes(row.subscriptionId))
+  return 'Для проверки укажите пропущенный слот завершённого частичного плана. /applystatus — список.';
+ const [profile,subs]=await Promise.all([reader('/user/me',{},key,'token'),reader('/user/subscriptions',{},key,'token')]);
+ const balance=Number(profile?.data?.tonBalance);
+ if(!subs?.ok||!Array.isArray(subs.data)||!profile?.ok||!Number.isFinite(balance))throw Error('ACCOUNT_READ_FAILED');
+ const matches=subs.data.filter(s=>s._id===row.subscriptionId);
+ if(matches.length!==1||!isPartialFree(matches[0])||!samePartialSlot(matches[0],row.replaces))return 'Настройки слота изменились. Сверьте /applystatus.';
+ const {collection,model,backdrop,venue,ceiling:cap}=row;
+ const history=await historyReader(collection,model,backdrop,key,{maxPages:36,excludeRetiredMarkets:true,valueHistory:true,now});
+ if(!history?.ok||!history.complete)throw Error('EXACT_SALES_UNAVAILABLE');
+ const lines=[`№${slot} · ${collection} / ${model} / Black · ${venueLabel(venue)} · потолок ${cap.toFixed(2)} TON.`,
+  `Продажи за 24 часа и неделю — ${history.day.count} и ${history.week.count}.`];
+ if(history.week.count<row.minWeek||history.day.count<(row.limitMode?0:row.minDay||2)||!Number.isFinite(history.week.q1)){
+  lines.push(`По условиям нужны продажи за сутки и неделю — минимум ${row.limitMode?0:row.minDay||2} и ${row.minWeek}.`);
+ }else{
+  const market=await marketReader(collection,key,undefined,undefined,backdrop,model,{captureListings:true});
+  let detail;
+  const pick=(row.limitMode?limitPick:valuePick)(row,history,market,{balance,now,cap,venue,
+    allowWatch:row.allowWatch===true,explain:reason=>{detail=reason;}});
+  if(row.limitMode){
+   const local=limitSales(row,history.valueSales,now).filter(s=>s.market===venue);
+   lines.push(`Разных проданных экземпляров на ${venueLabel(venue)} за неделю — ${local.length}, за 72 часа — ${local.filter(s=>s.time>=now-72*3600000).length}.`);
+  }
+  lines.push(pick.value?`По текущим рыночным данным подходит цена до ${pick.ceiling.toFixed(2)} TON.`:
+   reasons[detail??pick.reason]??'Данных для расчёта недостаточно.');
+ }
+ return [...lines,'Повторная проверка без изменения ставок.'].join('\n');
+}
+
+export async function handleSlotReview(update,context){
+ const m=update?.message,owner=context.ownerId;
+ if(!owner||!Number.isSafeInteger(update.update_id)||m?.chat?.type!=='private'||String(m.chat.id)!==String(owner)||
+    String(m.from?.id)!==String(owner))return false;
+ const match=/^\/checkslot ([1-9]\d{0,3})$/.exec(m.text?.trim?.()??'');
+ if(!match)return false;
+ const report=await reviewSkipped(Number(match[1]),context).catch(()=>'Не удалось проверить слот. Ставки не менялись.');
+ await context.send(report);
+ return true;
+}

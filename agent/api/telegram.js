@@ -27,6 +27,7 @@ import { handleTradeUpdate } from '../trades.js';
 import { handleLowerCap } from '../lower-cap.js';
 import { handlePaper } from '../paper-runner.js';
 import { handleRecovery } from '../recovery-command.js';
+import { handleSlotReview } from '../slot-review.js';
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).end();
   if (!sameSecret(req.headers['x-telegram-bot-api-secret-token'], process.env.TELEGRAM_WEBHOOK_SECRET)) return res.status(401).end();
@@ -34,6 +35,7 @@ export default async function handler(req, res) {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
     const context=runtime();
     const viewContext={...context,key:process.env.GIFT_SATELLITE_API_KEY};
+    if(await handleSlotReview(body,viewContext))return res.status(200).json({ok:true});
     if(await handleRecovery(body,{...viewContext,enqueue}))return res.status(200).json({ok:true});
     if(await handlePaper(body,{...viewContext,enqueue}))return res.status(200).json({ok:true});
     if(await handleLowerCap(body,viewContext))return res.status(200).json({ok:true});
