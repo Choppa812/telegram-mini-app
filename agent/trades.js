@@ -4,6 +4,7 @@ import { readCrossMarket, isRetiredMarket } from './cross.js';
 import { readVariantSales } from './variants.js';
 import { marketName, weeklySales } from './opportunities.js';
 import { menuCommand } from './bot-menu.js';
+import { supportsVenue, venueCosts, venueLabel } from './value-policy.js';
 
 const DAY = 86400000;
 const NANO = 1e9;
@@ -85,18 +86,60 @@ export async function estimateResale(trade,key,{now=Date.now(),readSales=readVar
   return candidates.find(row=>row.market===trade.market)??candidates.sort((a,b)=>b.count-a.count)[0]??null;
 }
 
+const venueName=market=>market==='onchain'?'Onchain':supportsVenue(market)?venueLabel(market):market;
+
+// Estimates never enter the trade ledger. Use the actual cost (including
+// cashback) once, then round the break-even ask UP to a 0.01 TON price tick.
+function exitEstimate(trade,ask,config){
+  if(!Number.isSafeInteger(trade.cost)||trade.cost<0||!supportsVenue(trade.market))return null;
+  let terms;
+  try{terms=venueCosts(config)[trade.market]??{};}catch{return null;}
+  if(terms.blocked)return null;
+  const rate=terms.sellFee??.02,extra=nano(terms.transfer??0);
+  if(extra===null||!Number.isSafeInteger(trade.cost+extra))return null;
+  const keep=BigInt(NANO-Math.ceil(rate*NANO));
+  if(keep<=0n)return null;
+  const cost=BigInt(trade.cost+extra);
+  const minimum=Number((cost*100n+keep-1n)/keep*10_000_000n);
+  if(!Number.isSafeInteger(minimum))return null;
+  const net=ask==null?null:Number(BigInt(ask)*keep/BigInt(NANO)-cost);
+  const pct=WALLET.format(rate*100);
+  const fees=[`${terms.sellFee===undefined?'Оценочная комиссия продажи':'Комиссия продажи по настройкам'} ${pct}%`,
+    extra?`прочие расходы ${money(extra)}`:terms.transfer===undefined?'без перевода':null];
+  return {minimum,net,note:fees.filter(Boolean).join(' · ')};
+}
+
+export function purchaseSummary(trade,recommendation,header='Покупка подтверждена',config){
+  const quote=recommendation&&Number.isSafeInteger(recommendation.price)&&recommendation.price>0&&
+    Number.isSafeInteger(recommendation.count)&&recommendation.count>=3&&recommendation.market?recommendation:null;
+  const same=quote&&quote.market===trade.market;
+  const estimate=exitEstimate(trade,same?quote.price:null,config);
+  const details=[`Покупка ${money(trade.price)}`,trade.fee==null?null:`комиссия ${money(trade.fee)}`,
+    trade.cashback>0?`кэшбэк ${money(trade.cashback)}`:null];
+  const summary=[
+    [header,venueName(trade.market)].filter(Boolean).join(' · '),
+    [trade.slug,[trade.model,trade.backdrop].filter(Boolean).join(' / ')].filter(Boolean).join(' · '),
+    details.filter(Boolean).join(' · '),
+    trade.cost==null?'Для себестоимости нужно уточнить расходы покупки.':`Себестоимость ${money(trade.cost)}`,
+  ];
+  const outlook=[
+    quote?`Ориентир на ${venueName(quote.market)} — ${money(quote.price)} до комиссии · сделок за 7 дней — ${quote.count}`:
+      'Для оценки цены продажи мало данных по сделкам или предложениям.',
+    quote&&!same?'Доступность и стоимость перевода нужно проверить.':null,
+    estimate?`Безубыток на ${venueName(trade.market)} от ${money(estimate.minimum)}`:null,
+    estimate?.net!=null?`Расчётный результат ${estimate.net>0?'+':''}${money(estimate.net)}${estimate.net<0?' · ниже безубыточности':''}`:null,
+    estimate?.note,
+    trade.supplierSale?'В Gift Satellite есть цена продажи. Запишите фактическое зачисление в журнале.':null,
+    trade.listedAt?'Отмечен как выставленный.':null,
+  ];
+  return [summary.join('\n'),outlook.filter(Boolean).join('\n')].join('\n\n');
+}
+
 async function purchaseCard(trade,{send,key,estimate=estimateResale},header='Покупка подтверждена') {
   const recommendation=await estimate(trade,key).catch(()=>null);
-  const lines=[header,`${trade.slug} · ${[trade.model,trade.backdrop,trade.market].filter(Boolean).join(' / ')}`,
-    `Цена покупки ${money(trade.price)}${trade.fee===null?'':`, комиссия ${money(trade.fee)}`}.`,
-    trade.cost===null?'Себестоимость требует уточнения по комиссии.':`Себестоимость ${money(trade.cost)}${trade.cashback>0?` с учётом кэшбэка ${money(trade.cashback)}`:''}.`,
-    recommendation?`Ориентир для выставления на ${recommendation.market} — ${money(recommendation.price)} до комиссии продажи. Учтено сделок за 7 дней: ${recommendation.count}.${recommendation.market===trade.market?'':' Для этой площадки проверьте доступность и стоимость перевода.'}`:
-      'Для оценки цены пока недостаточно подтверждённых сделок и текущих предложений по точному сочетанию.',
-    trade.supplierSale?'В истории Gift Satellite есть цена продажи. Отметьте подтверждённое зачисление в журнале.':null,
-    trade.listedAt?'Отмечен как выставленный.':null];
   const buttons = [{text:'Продан',callback_data:`trade:s:${trade.id}`}];
   if(!trade.listedAt)buttons.unshift({text:'Выставлен',callback_data:`trade:l:${trade.id}`});
-  await send(lines.filter(Boolean).join('\n'),{reply_markup:{inline_keyboard:[buttons]}});
+  await send(purchaseSummary(trade,recommendation,header),{reply_markup:{inline_keyboard:[buttons]}});
 }
 
 export async function ensureTradeButtons(telegram,env=process.env) {

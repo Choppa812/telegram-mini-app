@@ -38,6 +38,11 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
       onProgress(state);
       if(state.index<rows.length && message?.inventory===inventory && message.index===state.index){
         const row=rows[state.index];
+        const auto=!!await store.isAutopilotEnabled?.();
+        // Make room only by retiring orders still under our control. Rows
+        // with manual edits, unverified fills or missing IDs are never touched.
+        const managed=auto&&row.partial&&row.pricing==='value'&&row.venue&&!row.partialSkipped;
+        const policy=managed?{...row,weekly:true,trimExcess:true}:row;
         const uncertain=Boolean(state.pendingWrite);
         let step;
         if(uncertain)step={checked:1,changed:0,skipped:1,details:[`#${row.slot} — предыдущая запись не подтверждена. Проверьте /positions.`]};
@@ -45,12 +50,14 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
           const deadline=AbortSignal.timeout(140000);
           const fetcher=(url,options={})=>fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,deadline]):deadline});
           try {
-            step=await apply(key,{portfolio:[row],fetcher,continueOnMarketError:true,beforeWrite:async()=>{
+            step=await apply(key,{portfolio:[policy],fetcher,continueOnMarketError:true,beforeWrite:async()=>{
               deadline.throwIfAborted();
+              if(managed&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
               await beforeWrite();
               state.pendingWrite=true;
               await store.saveDailySlots(day,state);
               await beforeWrite();
+              if(managed&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
             }});
           } catch(error) {
             if(!deadline.aborted||state.pendingWrite)throw error;
@@ -62,7 +69,9 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         if(plan?.partial&&row.partial&&(step.changed||step.fallbackSnapshot)){
           if(step.disabled){
             row.partialSkipped=true;
-            if(step.disabledSnapshot&&deferOrder(plan,row,'INSUFFICIENT_EXACT_SALES',Date.now(),step.disabledSnapshot))
+            if(step.disabledSnapshot)row.vacant=step.disabledSnapshot;
+            if(step.disabledSnapshot&&auto===!!plan.automatic&&
+               deferOrder(plan,row,'INSUFFICIENT_EXACT_SALES',Date.now(),step.disabledSnapshot))
               step.details.push(`№${row.slot} — после пересчёта проверю утверждённые запасные варианты.`);
           }else if(Number.isFinite(step.lastPrice)&&step.lastPrice>0)row.partialPrice=step.lastPrice;
           if(step.fallbackSnapshot)row.fallbackSnapshot=step.fallbackSnapshot;
@@ -75,7 +84,8 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         onProgress(state);
       }
       if(state.index===rows.length){
-        if(plan?.reservePolicy&&!await store.isPaused())await scheduleReserve(plan,enqueue);
+        if(plan?.reservePolicy&&!await store.isPaused()&&(!plan.automatic||await store.isAutopilotEnabled()))
+          await scheduleReserve(plan,enqueue);
         const details=state.details.slice(-9);
         if(blocked)details.push('Проверены только ранее подтверждённые слоты. Остальные не изменялись. /applystatus — сверка.');
         if(state.uncertain?.length)details.push('Проверьте неподтверждённые записи в /positions: '+state.uncertain.join(', '));

@@ -48,6 +48,7 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   if(await store.isPaused())return 'Автонастройка на паузе. Слоты не менялись.';
   const existing=await store.getActiveResearchPlan();
   const research=await store.getResearchRun();
+  if(research?.automatic&&confirmation)return 'Это автоматический подбор. Проверить результат · /applystatus';
   if(confirmation){
    if(!/^[a-f0-9]{16}$/.test(confirmation)||!research||confirmation!==researchToken(research))return 'Этот план уже заменён новым. /researchstatus — актуальная подборка. Слоты не менялись.';
   }
@@ -119,9 +120,13 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
   if(await store.isPaused())return;
   if(plan.status==='completed')return scheduleReserve(plan,enqueue);
   if(plan.status!=='applying')return;
+  const stopped=async()=>await store.isPaused()||plan.automatic&&
+   (plan.authority!=='weekly-v1'||!await store.isAutopilotEnabled());
+  if(await stopped())return;
   if(plan.index===message.index){
    const row=plan.partial?plan.rows.find(r=>r.subscriptionId===plan.additions[plan.index]):plan.rows[plan.index];
    if(!row||plan.partial&&(!row.partial||row.preserveExisting||row.partialSkipped))throw Error('INVALID_APPLICATION_TARGET');
+   if(plan.automatic&&(!row.automatic||!row.weekly||row.backdrop!=='Black'||!plan.reservePolicy?.terms?.automatic))throw Error('INVALID_APPLICATION_TARGET');
    const target=plan.partial?plan.additions.length:plan.rows.length;
    const block=async(code,stage)=>{
     plan.failureCode=code;plan.failureStage=stage;
@@ -132,14 +137,16 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
    // Only the pre-write hook can cross the boundary from reads to a PUT.
    // Persist first, then recheck pause. A lost response must never re-arm a bid.
    const beforeWrite=async({price,slots}={})=>{
-    if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
+    if(await stopped())throw Error('AUTOMATION_PAUSED');
+    if(plan.automatic&&(!Number.isFinite(price)||!sameInventory(plan,slots)||
+      slots.filter(s=>s.portalsAutobuy&&s.collectionName===row.collection).length>=3))throw Error('SLOT_CHANGED');
     if(plan.reservePolicy&&(Date.now()>=plan.reservePolicy.terms.expiresAt||slots&&!sameInventory(plan,slots)))throw Error('SLOT_CHANGED');
     if(plan.partial&&price!==undefined){
      if(!Number.isFinite(price)||price<=0||price>row.ceiling)throw Error('INVALID_PRICE');
      plan.inFlightPrice=price;
     }
     plan.inFlight=plan.index;await store.saveActiveResearchPlan(plan);
-    if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
+    if(await stopped())throw Error('AUTOMATION_PAUSED');
    };
    let result;
    try{result=row.preserveExisting?{slot:row.slot,changed:false,reason:'PRESERVED_EXISTING',price:row.ceiling}:await apply(row.slot,key,{portfolio:plan.rows,allowManualActivation:true,allowApprovedReplacement:true,beforeWrite});}
@@ -165,6 +172,7 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
    if(plan.partial){
     if(result.changed&&!result.disabled&&Number.isFinite(result.price)&&result.price>0&&result.price<=row.ceiling){
      row.partialPrice=result.price;
+     if(result.expectedExit)row.expectedExit=result.expectedExit;
      row.partialFlags=venueFlags(row.venue);
      if(result.fallbackSnapshot)row.fallbackSnapshot=result.fallbackSnapshot;
     }else{
@@ -178,6 +186,16 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
     await scheduleReserve(plan,enqueue);
     const verified=await accountReader('/user/subscriptions',{},key,'token');
     const active=verified.ok&&Array.isArray(verified.data)?plan.rows.filter(r=>verified.data.some(s=>s._id===r.subscriptionId&&matchesPlan(s,r))).length:null;
+    if(plan.automatic){
+     const updates=plan.rows.filter(r=>!r.preserveExisting&&!r.partialSkipped);
+     if(!await store.isPaused())await send([`Автоподбор Black · выставлено ${updates.length}/${target}`,
+      `С планом совпало · ${active??'нет ответа API'} · резерв ${plan.reservePolicy.terms.candidates.length}`,
+      updates.length?'Покупка → ориентир продажи, TON':null,
+      ...updates.slice(0,8).map(r=>`№${r.slot} ${r.collection} / ${r.model} · ${r.partialPrice.toFixed(2)} → ~${r.expectedExit.toFixed(2)}`),
+      plan.reservePolicy.pending.length?'На повторной проверке · '+plan.reservePolicy.pending.length:null,
+      'Все ставки · /applystatus'].filter(Boolean).join('\n'));
+     return;
+    }
     const inactive = plan.results.filter(row=>row.disabled||['INSUFFICIENT_EXACT_SALES','NO_VERIFIED_VENUE','BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'].includes(row.reason));
     const reasons = inactive.map(row=>`№${row.slot} — ${row.reason==='BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'?'не хватает баланса на покупку с комиссией':row.reason==='NO_VERIFIED_VENUE'?'спрос на выбранной площадке не подтвердился, замена пропущена':'недостаточно продаж точного сочетания'}`);
     await send([

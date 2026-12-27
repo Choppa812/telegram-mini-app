@@ -1,4 +1,5 @@
 import { researchText, startResearch } from './portfolio-research.js';
+import {pendingReserves} from './automatic.js';
 
 const moscowDay = date => new Intl.DateTimeFormat('en-CA',{
  timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit',
@@ -22,7 +23,8 @@ export async function dailyResearchStatus(store, now = new Date()) {
  return lines.join('\n');
 }
 
-// Discovery proposes a new composition; it never publishes or applies orders.
+// Wait for the previous plan's live reserve queue to settle before taking
+// the inventory snapshot. Only the scheduled policy may publish afterwards.
 export async function dailyResearch({store,key,send,enqueue,now=new Date(),start=startResearch}){
  if(await store.isPaused())return {status:'paused'};
  if(!key)throw Error('SATELLITE_CONFIGURATION_MISSING');
@@ -30,6 +32,12 @@ export async function dailyResearch({store,key,send,enqueue,now=new Date(),start
  const daily=await store.getDayReport(day);
  if(daily?.status!=='completed' && (await store.getActiveResearchPlan())?.status!=='blocked') {
   return {status:'waiting_for_daily_check'};
+ }
+ const current=await store.getActiveResearchPlan?.();
+ if(pendingReserves(current,now.getTime())||current?.status==='applying'){
+  if(enqueue)await enqueue('catalog-scan',{kind:'after-daily-research',day},
+   {delaySeconds:300,retentionSeconds:21600,idempotencyKey:'wait-research:'+day+':'+Math.floor(now.getTime()/300000)});
+  return {status:'waiting_for_orders'};
  }
  const result=await start({store,key,send,enqueue,all:true,scheduledDay:day});
  return typeof result==='string'?{status:'running'}:result;

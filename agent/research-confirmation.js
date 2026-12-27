@@ -44,7 +44,7 @@ export function attachPartialPreview(run,active){
  catch(error){run.partialPreview={error:partialError(error)};}
 }
 export function mayConfirm(run,now=Date.now()){
- if(!run||!freshResearch(run,now))return false;
+ if(!run||run.automatic||!freshResearch(run,now))return false;
  if(isPartialResearch(run))return !!run.partialPreview?.additions?.length||hasReserveScope(run);
  return !run.limitSearch&&run.status==='completed'&&run.selected?.length===slotTarget(run)&&!run.selected.some(r=>r.value?.mode==='limit');
 }
@@ -55,28 +55,38 @@ export function researchOptions(run,now=Date.now()){
 }
 
 function inventoryText(run,now){
- const p=run.partialPreview,addition=new Map(p.additions.map(r=>[r.slot,r]));
+ const p=run.partialPreview;
  const number=n=>Number.isFinite(n)?n.toFixed(2).replace('.',','):'—';
- const line=r=>`${r.collection} / ${r.model} · ${venueLabel(r.venue)} · до ${number(r.ceiling)} TON${r.limitMode?' · реже':''}${r.allowWatch?' · быстрый спрос не подтверждён':''}`;
- const lines=[`Основные позиции Black · ${p.active+p.additions.length}/${slotTarget(run)}. Запасные · ${p.reserves.length}/10.`,
-  `Новых ставок — ${p.additions.length}. Действующих без изменений — ${p.active}. Количество для каждой новой ставки — 1.`];
- if(p.additions.length)lines.push(`Если все пройдут проверку, будут работать ${p.active+p.additions.length} из ${slotTarget(run)} слотов.`);
- if(p.matched.length)lines.push(`Уже работают на подходящих условиях — №${p.matched.join(', ')}.`);
+ const quoteKey=(r,venue)=>JSON.stringify([r.collection,r.model,venue,r.ceiling]);
+ const quotes=new Map([...run.selected,...run.reserves].map(r=>[quoteKey(r,r.value.market),r]));
+ const line=r=>{
+  const quote=quotes.get(quoteKey(r,r.venue)),v=quote?.value;
+  const price=number(r.ceiling);
+  const net=v?.exit*(1-v?.sellFee)-v?.transfer-r.ceiling*(1+v?.buyFee);
+  const forecast=Number.isFinite(net)&&net>0?`${price} → ${number(v.exit)} (+${number(net)})`:`${price} → нет оценки`;
+  const risk=v?.entries===0?'нет сделок в лимите':v?.hits72===1?'1 пример':
+   !r.allowWatch&&v?.hits72>=2?`спрос ${v.hits72}×`:
+   quote?.weekly?.confirmed?'есть пример':'нет повторного спроса';
+  return `${r.collection} / ${r.model} · ${venueLabel(r.venue)} · ${forecast}${r.limitMode?' · реже':''} · ${risk}`;
+ };
+ const lines=run.automatic?
+  [`Автоподбор Black · новых вариантов ${p.additions.length} · запасных ${p.reserves.length}`]:
+  [`Основные позиции Black · ${p.active+p.additions.length}/${slotTarget(run)}. Запасные · ${p.reserves.length}/10.`,
+   `Новых ставок — ${p.additions.length}. Действующих без изменений — ${p.active} · /applystatus`];
+ if(!run.automatic&&p.additions.length)lines.push(`Если все пройдут проверку, будут работать ${p.active+p.additions.length} из ${slotTarget(run)} слотов.`);
+ if(!p.additions.length&&!p.reserves.length&&p.matched.length)
+  lines.push(`Уже работают · №${p.matched.join(', ')}.`);
  if(p.unmanaged)lines.push(`Вне автоматического управления — ${p.unmanaged}.`);
- if(p.reserves.length<10)lines.push('В запас включены только варианты, прошедшие проверку.');
- for(const [i,s] of run.slots.entries()){
-  const row=addition.get(i+1);
-  const current=s.portalsAutobuy===true?`${s.collectionName} / ${s.modelNames?.join(', ')||'любая модель'} · ${number(Number(s.portalsAutobuyMaxPrice))} TON · без изменений`:'нет подходящего назначения';
-  lines.push(`№${i+1} · ${row?'новая · '+line(row):current}`);
- }
- if(p.reserves.length)lines.push('Запасные по приоритету · Black',...p.reserves.map((r,i)=>`З${i+1} · ${line(r)}`));
+ if(p.additions.length||p.reserves.length)lines.push('','Лимит → ориентир продажи (+запас после расчётных расходов), TON',
+  'Спрос за неделю — продажи по цели в течение 72 ч после сделок в лимите.');
+ lines.push(...p.additions.map(r=>`№${r.slot} · ${line(r)}`));
+ if(p.reserves.length)lines.push('','Запасные по приоритету',...p.reserves.map((r,i)=>`З${i+1} · ${line(r)}`));
+ if(run.automatic)return [...lines,'','Прогноз по сделкам. Фактические ставки · /applystatus'].join('\n');
  if(!mayConfirm(run,now))return [...lines,'Нет новых назначений для подтверждения.'].join('\n');
- lines.push('«Реже» означает меньше данных о спросе. Срок продажи может быть дольше.',
-  'Одно подтверждение разрешает реальные покупки по новым ставкам и перечисленным заменам. Запасные не занимают дополнительные слоты.',
-  'Если основная ставка не проходит проверку, бот проверит запасные по порядку. Лимит замены не выше обоих потолков. При сбое до записи бот повторит проверку через 5, 20 и 60 минут.',
-  'В течение срока плана замена также возможна после подтверждённого отключения самим контроллером из-за слабого спроса. Ручные отключения и исполненные заявки не заменяются.',
-  'Снижение цены выхода по сделкам и расчёт по трём площадкам при сбое четвёртой требуют точных расходов. При оценочных расходах эти два режима доступны только в симуляции.',
-  `Замены разрешены до ${new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(approvalDeadline(run))} МСК. Перед записью проверю рынок, паузу, слот и баланс с комиссией.`,
+ lines.push('','Продажа и прибыль не гарантированы. «Реже» — меньше данных.',
+  'Подтверждение разрешает реальные покупки по 1 шт. по указанным ставкам и заменам.',
+  `Замены до ${new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(approvalDeadline(run))} МСК при пропуске или автоматическом отключении. ${run.maxPerCollection===3?'У каждой модели свой лимит.':'Беру меньший из двух лимитов.'}`,
+  'Проверю рынок, паузу, слот и баланс. Купленные и вручную отключённые позиции не заменяю.',
   `/confirmplan ${researchToken(run)}`);
  return lines.join('\n');
 }
@@ -112,6 +122,8 @@ export function sameResearchSlots(run, slots) {
 
 export function researchToken(run){
  return createHash('sha256').update(JSON.stringify({id:run.id,scope:run.scope,
+  ...(run.maxPerCollection===3?{maxPerCollection:3}:{}),
+  ...(run.automatic?{automatic:true}:{}),
   ...(run.reserveTarget===10?{policy:'black-reserves-v1',reserveTarget:10,expires:approvalDeadline(run),
    terms:[...run.selected,...run.reserves].map(r=>[r.collection,r.model,r.backdrop,r.ceiling,r.checkedAt,
      r.value?.market,r.value?.mode,r.value?.watch,r.value?.buyFee,r.value?.sellFee,r.value?.transfer,r.value?.delayHours,
@@ -124,6 +136,13 @@ export function researchToken(run){
  })).digest('hex').slice(0,16);
 }
 export function confirmationText(run,now=Date.now()){
+ if(run?.automatic){
+  if(!run.finishedAt)return 'Автоподбор Black в работе.';
+  if(run.partialPreview?.error)return run.partialPreview.error;
+  if(!freshResearch(run,now))return 'Прогноз устарел. Фактические ставки · /applystatus';
+  if(!isPartialResearch(run)||!run.partialPreview?.reserves)return 'Автоподбор Black · нет новых вариантов. Ставки · /applystatus';
+  return inventoryText(run,now);
+ }
  if(isPartialResearch(run))return partialText(run,now);
  if(run?.limitSearch&&run.status==='completed')return 'Не удалось сверить новые ставки со свободными слотами. Запустите анализ заново.';
  if(run?.status==='insufficient')return run.selected?.length?'Для этой подборки запустите свежий анализ.':'Анализ завершён. Подходящих ставок нет. Действующие слоты не менялись.';
@@ -143,5 +162,5 @@ export function confirmationText(run,now=Date.now()){
  return `${legacyNote}Проверить основания: /researchdetails 0–${researchPageCount(run)-1}.\n${reserveNote}Подтвердить этот план и выставить автобай:\n/confirmplan ${researchToken(run)}\nПеред применением рынок и баланс проверяются заново. Цены могут быть ниже указанных потолков; слабые сочетания не включаются.`;
 }
 export function confirmationKeyboard(run){
- return menuKeyboard(researchToken(run),researchPageCount(run));
+ return menuKeyboard(run.automatic?null:researchToken(run),researchPageCount(run));
 }

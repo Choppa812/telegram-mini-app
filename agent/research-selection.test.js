@@ -11,7 +11,7 @@ const slot=(i,active=false)=>({_id:'slot-'+i,collectionName:'Gift',backdropNames
  portalsAutobuy:active,portalsAutobuyQuantity:active?1:0,portalsAutobuyMaxPrice:40,...venueFlags(active?'mrkt':null)});
 const target=model=>({collection:'Gift',model,backdrop:'Black'});
 const pick=(i,collection='Gift')=>({...target('New'+i),collection,ceiling:40,
- value:{market:'mrkt',mode:'limit',week:5,day:1,score:100-i,watch:true,price:40,buyFee:.03,transfer:0}});
+ value:{market:'mrkt',mode:'limit',week:5,day:1,score:100-i,watch:true,price:40,exit:45,net:2.9,buyFee:.03,sellFee:.02,transfer:0}});
 
 test('only real, unoccupied Black combinations can reach the dynamic primary and backup lists',()=>{
  const slots=[slot(1,true),slot(2,true),slot(3),slot(4)];
@@ -29,16 +29,20 @@ test('only real, unoccupied Black combinations can reach the dynamic primary and
 
 async function setup({count=32,enabled=31,available=14}={}){
  const now=Date.now();
- const slots=Array.from({length:count},(_,i)=>slot(i,i<enabled));
+ const slots=Array.from({length:count},(_,i)=>({...slot(i,i<enabled),collectionName:'Active '+Math.floor(i/3)}));
  const plan={id:'old',status:'completed',rows:slots.filter(s=>s.portalsAutobuy).map((s,i)=>({
   slot:i+1,subscriptionId:s._id,collection:s.collectionName,model:s.modelNames[0],backdrop:'Black',
   pricing:'competitive',ceiling:43,minWeek:8,minDay:2}))};
  const inventory=()=>copy(slots);
- const sales=model=>[30,60,92].map((h,i)=>({...target(model),number:i+1,market:'mrkt',
+ const sales=(collection,model)=>[30,60,92].map((h,i)=>({...target(model),collection,number:i+1,market:'mrkt',
    normalizedPrice:50,soldAt:new Date(now-h*3600000).toISOString()}));
- const combinations=Array.from({length:available},(_,i)=>{
-  const r=target('Winter'+i);
-  return {...r,week:{count:3},day:{count:0},distinctWeek:3,limitEvidence:limitEvidence(r,sales(r.model),now)};
+ const catalog=Array.from({length:Math.ceil(available/3)},(_,group)=>{
+  const collection='Gift '+group;
+  const combinations=Array.from({length:Math.min(3,available-group*3)},(_,i)=>{
+   const r={...target('Winter'+(group*3+i)),collection};
+   return {...r,week:{count:3},day:{count:0},distinctWeek:3,limitEvidence:limitEvidence(r,sales(collection,r.model),now)};
+  });
+  return {complete:true,collection,combinations};
  });
  const sent=[],queue=[],calls=[];let run=null;
  const deps={store:{isPaused:async()=>false,acquireCatalogLease:async()=>1,releaseCatalogLease:async()=>{},
@@ -48,11 +52,11 @@ async function setup({count=32,enabled=31,available=14}={}){
    assert.ok(['/user/me','/user/subscriptions'].includes(path));
    return {ok:true,data:path==='/user/me'?{tonBalance:100}:inventory()};
   },enqueue:async(_,m)=>queue.push(m),send:async(text,options)=>sent.push({text,options}),
-  scan:async()=>({catalogTotal:1,startedAt:new Date(now).toISOString(),collections:[{complete:true,collection:'Gift',combinations}]}),
-  variantReader:async(_,model)=>({ok:true,complete:true,day:{count:0},week:{count:3,q1:50},valueSales:sales(model),historyDays:30}),
-  supplyReader:async()=>({}),marketReader:async(_,key,fetcher,wait,backdrop,model,opts)=>{
+  scan:async(_,{offset})=>({catalogTotal:catalog.length,startedAt:new Date(now).toISOString(),collections:[catalog[offset]]}),
+  variantReader:async(collection,model)=>({ok:true,complete:true,day:{count:0},week:{count:3,q1:50},valueSales:sales(collection,model),historyDays:30}),
+  supplyReader:async()=>({}),marketReader:async(collection,key,fetcher,wait,backdrop,model,opts)=>{
    assert.ok(opts.retryMissing&&opts.captureListings&&opts.parallelBooks);
-   return {ok:true,...target(model),rows:['tg','mrkt','onchain','portals'].map(market=>{
+   return {ok:true,...target(model),collection,rows:['tg','mrkt','onchain','portals'].map(market=>{
     const listings=market==='mrkt'?[{price:51,number:105},{price:52,number:109}]:[];
     return {market,observedAt:Date.now(),floor:listings[0]?.price??null,count:listings.length,listings};
    })};
@@ -96,7 +100,7 @@ test('newly added free slots are included at the final read before a plan is sen
 
 test('an order manually disabled during research is never offered as a fresh vacancy',async()=>{
  const f=await setup({count:4,enabled:2});
- f.slots[0]=slot(0);
+ f.slots[0]={...slot(0),collectionName:f.slots[0].collectionName};
  await f.drain();
  assert.match(f.run.partialPreview.error,/изменились/);
  assert.equal(mayConfirm(f.run),false);
@@ -114,7 +118,8 @@ test('fully occupied inventory can still receive a backup-only proposal without 
 });
 
 test('manual final delivery resumes at the first unsent part without rescanning or publishing any bid',async()=>{
- const f=await setup({count:60,enabled:48,available:26});
+ // Short reports omit unchanged rows. Use actual additions to force a split.
+ const f=await setup({count:75,enabled:15,available:72});
  const original=f.deps.send;
  let failed=false;
  f.deps.send=async(text,options)=>{

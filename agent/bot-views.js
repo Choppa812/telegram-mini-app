@@ -14,27 +14,47 @@ const dateText = value => new Intl.DateTimeFormat('ru-RU',{
  dateStyle:'short',timeStyle:'short',timeZone:'Europe/Moscow',
 }).format(new Date(value))+' МСК';
 
-export async function dashboard({store,key}) {
- const [positions,paused,report,lastSuccess,run,plan] = await Promise.all([
-  readPositions(key),store.isPaused(),store.getReport(),store.getLastSuccessfulReport(),
-  store.getResearchRun(),store.getActiveResearchPlan(),
+function progressText(run){
+ if(!run)return 'Black · анализ ещё не запускался';
+ if(run.finishedAt){
+  const p=run.partialPreview;
+  const summary=p?.error?'план не прошёл сверку':
+   Array.isArray(p?.additions)?`кандидатов ${p.additions.length} · запасных ${p.reserves?.length??0}`:
+   run.selected?.length?'расчёт завершён':'нет новых вариантов';
+  return `Black · ${dateText(run.finishedAt)} · ${summary}`;
+ }
+ if(run.status==='discovering')return `Black · коллекции ${run.coverage?.length??0}/${run.discoveryTotal??'…'}`;
+ if(run.status==='running')return `Black · сочетания ${run.index}/${run.candidates.length}`;
+ return 'Black · анализ не завершён';
+}
+function lessonText(run){
+ if(run?.studyError)return 'Обучение · данные недоступны';
+ if(!run?.lesson)return null;
+ const {tracked,checked,used,closed}=run.lesson;
+ return `Прогнозы · на проверке ${tracked} · проверено ${checked} · учтено в подборе ${used} · реальных продаж ${closed}`;
+}
+
+export async function dashboard({store,key,reader=readPositions}) {
+ const [positions,paused,report,lastSuccess,run,plan,auto] = await Promise.all([
+  reader(key).catch(()=>null),store.isPaused(),store.getReport(),store.getLastSuccessfulReport(),
+  store.getResearchRun(),store.getActiveResearchPlan(),store.isAutopilotEnabled?.(),
  ]);
  const successful = report?.status==='completed' ? report : lastSuccess;
- const research = run?.finishedAt ? `Завершён ${dateText(run.finishedAt)}, ${run.limitSearch&&run.partialPreview?.additions?
-  'новых ставок предложено '+run.partialPreview.additions.length:'подобрано '+run.selected.length+'/'+slotTarget(run)}.`
-  : run?.limitSearch&&run.status==='discovering'?`Обработано коллекций ${run.coverage.length}/${run.discoveryTotal??'?'}. К проверке — ${run.candidates.length}.`
-  : run ? `В работе, проверено ${run.index}/${run.candidates.length} сочетаний.` : 'Данных о запуске нет.';
+ const mode=auto===true?'Авто по расписанию · /manual для согласования':'Новые ставки по согласованию';
+ const live=positions?.ok&&Array.isArray(positions.rows);
+ const global=positions?.autobuyEnabled;
  return [
-  paused ? 'Автонастройка на паузе.' : 'Автонастройка разрешена.',
-  positions.ok ? `Баланс ${money(positions.balance)}. Ставки включены в ${positions.rows.filter(row=>row.active).length} из ${positions.rows.length} слотов.` : 'Баланс и слоты сейчас недоступны.',
-  positions.ok ? `Глобальная автопокупка Gift Satellite ${positions.autobuyEnabled===true?'включена':positions.autobuyEnabled===false?'выключена':'не определена'}.` : null,
-  successful?.date ? `Последний успешный пересчёт: ${dateText(successful.date)}.` : 'Данных о последнем успешном пересчёте нет.',
-  !paused&&plan?.status==='completed'?'Ежедневный пересчёт разрешён для подтверждённого плана.':null,
-  !paused&&plan?.status==='blocked'&&plan.partial?`Пока применение остановлено, к ежедневной проверке допущены только подтверждённые ставки — ${verifiedWhileBlocked(plan).length}.`:null,
-  report?.status==='error' ? `Последний сбой пересчёта: ${report.reason||'причина неизвестна'}.` : null,
-  report?.status==='in_progress' ? `Идёт вечерняя проверка. Обработано слотов: ${report.checked}.` : null,
+  `${paused?'Настройка на паузе':'Настройка включена'} · ${mode}`,
+  live?`Баланс ${money(positions.balance)} · слоты ${positions.rows.filter(row=>row.active).length}/${positions.rows.length} · автобай ${global===true?'включён':global===false?'выключен':'не проверен'}`:'Баланс и слоты сейчас недоступны.',
+  successful?.date ? `Успешный пересчёт · ${dateText(successful.date)}` : 'Успешного пересчёта пока нет',
+  progressText(run),lessonText(run),
+  report?.status==='error' ? `Сбой пересчёта · ${report.reason||'причина неизвестна'}${report.retryPending?' · повтор запланирован':''}` : null,
+  ['blocked','disconnected'].includes(report?.status)?`Пересчёт недоступен · ${report.reason||'проверьте подключение'}`:null,
+  report?.status==='in_progress' ? `Пересчёт идёт · проверено ${report.checked}` : null,
+  plan?.status==='applying'?'Ставки проверяются · /applystatus':null,
+  plan?.reservePolicy?.hold?`Нужна сверка слота №${plan.reservePolicy.hold.slot} · /applystatus`:null,
+  !paused&&plan?.status==='blocked'&&plan.partial?`На пересчёте только проверенные ставки · ${verifiedWhileBlocked(plan).length}`:null,
   plan?.status==='blocked' ? blockedNotice(plan) : null,
-  `Анализ Black. ${research}`,
  ].filter(Boolean).join('\n');
 }
 
@@ -58,6 +78,15 @@ async function planInventory(reader,key){
 }
 export async function planView({store,key,page,reader=readSatellite,now=Date.now()}) {
  const [run,active,paused] = await loadViewState(store);
+ if(run?.automatic){
+  const samePlan=active?.id&&active.id===run.id;
+  const notice=samePlan&&active.status==='blocked'?blockedNotice(active):
+   !paused&&samePlan&&active.status==='applying'?'Проверяю ставки.':null;
+  return {text:[paused?'Настройка на паузе.':null,notice,
+   page!==undefined?researchDetails(run,page):!run.finishedAt?progressText(run):
+    [dateText(run.finishedAt),confirmationText(run,now),lessonText(run)].filter(Boolean).join('\n'),
+  ].filter(Boolean).join('\n'),options:paused?{}:researchOptions(run,now)};
+ }
  if(active?.id&&active.id===run?.id){
   const notice=active.status==='blocked'?blockedNotice(active):active.status==='applying'?
    'Этот план уже применяется. Проверить ход выполнения можно в /applystatus.':

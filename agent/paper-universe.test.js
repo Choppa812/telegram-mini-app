@@ -56,7 +56,11 @@ test('full paper selection traverses every collection and model including empty 
  const t=setup();
  assert.equal(await handlePaper(command('/paperall',2),t.deps),false);
  assert.equal(t.queue.length,0);
- await handlePaper(command('/paperall'),t.deps);
+ assert.equal(await handlePaper(command('/paperall'),t.deps),true);
+ assert.equal(t.queue.length,0);
+ assert.equal(await startPaper({...t.deps,source:'catalog'}),'started');
+ // Pending jobs from older deployments can still have this flag set.
+ await t.deps.store.savePaperJob({...await t.deps.store.getPaperJob(),notify:true});
  const first=t.queue[0];
  for(let i=0;t.queue.length&&i<80;i++)await processPaperStep(t.queue.shift(),t.deps);
  await processPaperStep(first,t.deps);
@@ -66,11 +70,11 @@ test('full paper selection traverses every collection and model including empty 
  assert.equal(state.proposed.signals.length,32);
  assert.equal(state.proposed.open.length,0);
  assert.equal(state.proposed.cashNano,100e9);
- assert.equal(t.out.length,2);
- assert.match(t.out.at(-1),/Занято 32 из 32/);
- assert.equal(menuKeyboard().keyboard.flat().some(b=>b.text==='Виртуальные ставки'),true);
+ assert.equal(t.out.length,0);
+ assert.equal(menuKeyboard().keyboard.flat().some(b=>b.text==='Виртуальные ставки'),false);
  await handlePaper(command('Виртуальные ставки'),t.deps);
- assert.match(t.out.at(-1),/32\. Example/);
+ assert.equal(t.out.length,0);
+ assert.match(paperPlanText(state),/32\. Example/);
  assert.match(paperPlanText(state),/без них — 40/);
  assert.equal(state.proposed.signals.filter(r=>r.week===3&&r.day===1&&r.entries===0).length,32);
  assert.match(paperPlanText(state),/1\/3 · в лимите 0/);

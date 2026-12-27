@@ -22,7 +22,7 @@ export const partialErrors=Object.freeze({
  PARTIAL_PREVIOUS_PLAN:'Не удалось сверить прежний план с действующими ставками. Сверьте слоты.',
  PARTIAL_DUPLICATE:'В плане повторяется одна и та же модель. Запустите анализ заново.',
  BLACK_ONLY_PLAN_REQUIRED:'В частичном плане допустим только фон Black.',
- COLLECTION_LIMIT:'Превышено ограничение в три активных слота Chill Flame.',
+ COLLECTION_LIMIT:'Допустимо не более трёх активных моделей одной коллекции.',
  PAPER_ONLY:'Ставки из симуляции нельзя использовать для реальных покупок.',
  INVALID_VALUE_TARGET:'Не подтверждены площадка, продажи или предельная цена. Нужен свежий анализ.',
 });
@@ -97,6 +97,7 @@ function validateResearch(run,now){
 
 export function bidTerms(row){
  return {collection:row.collection,model:row.model,backdrop:'Black',ceiling:row.ceiling,
+  ...(row.weekly?{weekly:true,expectedExit:row.value.exit}:{}),
   ...(row.value.mode==='limit'?{limitMode:true,minDay:0,minWeek:3}:{minDay:2,minWeek:8}),
   ...(row.fallbackAllowed===true?{fallbackAllowed:true,...(row.fallbackSnapshot?{fallbackSnapshot:row.fallbackSnapshot}:{})}:{}),
   pricing:'value',venue:row.value.market,allowWatch:row.value.watch===true,
@@ -145,7 +146,7 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
     partialPrice:Number(slot.portalsAutobuyMaxPrice),
     partialFlags:Object.fromEntries(flags.map(k=>[k,slot[k]])),replaces:partialSlotSnapshot(slot)});
  }
- const available=run.slots.filter(isPartialFree).sort((a,b)=>
+ const available=run.slots.filter(s=>isPartialFree(s)&&(!run.automatic||run.autoFree?.includes(s._id))).sort((a,b)=>
   Number(!!a.collectionName)-Number(!!b.collectionName)||byId(a,b));
  const skip=(r,reason)=>skipped.push({collection:r.collection,model:r.model,reason});
  for(const row of run.selected){
@@ -157,7 +158,10 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
    else skip(row,'ACTIVE_CONFLICT');
    continue;
   }
-  if(row.collection==='Chill Flame'&&chill>=3){skip(row,'COLLECTION_LIMIT');continue;}
+  if(row.collection==='Chill Flame'&&chill>=3||run.maxPerCollection===3&&
+     active.filter(s=>s.collectionName===row.collection).length+pending.filter(r=>r.collection===row.collection).length>=3){
+   skip(row,'COLLECTION_LIMIT');continue;
+  }
   if(pending.length>=available.length){skip(row,'NO_FREE_SLOT');continue;}
   if(row.collection==='Chill Flame')chill++;
   pending.push(row);
@@ -171,13 +175,14 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
   return {row,slot};
  });
  const rest=available.filter(s=>!reserved.has(s._id));
+ const terms=row=>({...bidTerms(row),...(run.automatic?{automatic:true}:{})});
  const additions=pairs.map(({row,slot})=>{
   slot??=rest.shift();
   return {slot:number.get(slot._id),subscriptionId:slot._id,original:slot.collectionName,
-   ...bidTerms(row),
+   ...terms(row),
    replaces:partialSlotSnapshot(slot)};
  }).sort(bySlot);
  return {rows:[...retained,...additions].sort(bySlot),additions,retained,matched,skipped,unmanaged,
-  ...(run.reserveTarget===10?{reserves:run.reserves.map(bidTerms)}:{}),
+  ...(run.reserveTarget===10?{reserves:run.reserves.map(terms)}:{}),
   free:available.length-additions.length};
 }

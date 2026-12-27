@@ -80,20 +80,53 @@ function normalizeEvent(raw, listing, now) {
   return {at,listing,priceNano,route:venue(target),gift,key:fingerprint([target.market,gift])};
 }
 
-function enter(book, event, bought) {
+// A previously seen serial is eligible only when its price crossed the
+// SAME frozen bid. Keep only the preceding sweep's above-limit serials, by
+// exact venue and instrument. A missing quote leaves no evidence of a cut.
+function rememberAsks(books,quotes){
+  const routes=new Map();
+  for(const ask of quotes.values()){
+    if(!routes.has(ask.route))routes.set(ask.route,[]);
+    routes.get(ask.route).push(ask);
+  }
+  for(const book of books)for(const order of book.signals){
+    const limit=amount(order.price);
+    order.aboveLimit=(routes.get(venue(order))??[]).filter(ask=>ask.priceNano>limit).map(ask=>ask.key);
+  }
+}
+
+function enter(book,event,bought,known,prior,resuming) {
   if (bought.has(event.gift)) return;
   for(const order of book.signals) {
-    if(event.at<=order.armedAt || event.route!==venue(order) || event.priceNano>amount(order.price)) continue;
+    const limit=amount(order.price);
+    if(event.at<=order.armedAt || event.route!==venue(order) || event.priceNano>limit) continue;
+    const cut=prior?prior.route===event.route&&prior.at<event.at&&prior.priceNano>limit:
+      !resuming&&order.aboveLimit?.includes(event.key);
+    if(known&&!cut)continue;
+    if(cut)book.observations.cuts++;
     const costNano=event.priceNano+fee(event.priceNano,order.buyFee)+amount(order.transfer);
     if(costNano>book.cashNano){book.skippedBalance++;return;}
     book.cashNano-=costNano;
+    if(cut)book.observations.cutEntries++;
     if(order.watch)book.watchEntries++;
-    book.open.push({...order,entryAt:event.at,entryNano:event.priceNano,gift:event.gift,costNano,witness:null,belowCost:[]});
+    const {aboveLimit,...position}=order;
+    book.open.push({...position,entryAt:event.at,entryNano:event.priceNano,gift:event.gift,costNano,witness:null,belowCost:[]});
     // A single subscription may be enabled on several venues, but buys only once.
     book.signals=book.signals.filter(row=>row.slot!==order.slot);
     bought.add(event.gift);
     return;
   }
+}
+
+// A completed market sale can indicate a reachable bid between checks.
+// It is not a listing, nor proof that this account could have acquired it.
+// One sale counts once per strategy even if multiple slots match.
+function observeBid(book,event,bought){
+  if(event.at<=book.observations.since||bought.has(event.gift))return;
+  const orders=book.signals.filter(order=>event.at>order.armedAt&&event.route===venue(order));
+  if(!orders.length)return;
+  book.observations.sales++;
+  if(orders.some(order=>event.priceNano<=amount(order.price)))book.observations.inLimit++;
 }
 
 function observeExit(book,event,bought,now) {
@@ -141,20 +174,32 @@ export function advancePaper(state,{id,now,balance,baseline,proposed,listings=[]
   };
   const resumed=Math.max(next.startedAt,state?.resumed??0,Number.isSafeInteger(since)?since:0);
   const previous=Math.max(state?.lastAt??now,resumed);
+  const resuming=state&&resumed>(state.resumed??state.startedAt);
   next.resumed=resumed;
   const books=[next.baseline,next.proposed];
+  for(const book of books)book.observations??={since:previous,cuts:0,cutEntries:0,sales:0,inLimit:0};
   // Different markets are polled at different times in one sweep. An early
   // market may report sales from the tail of the previous sweep only now.
   const through={...state?.through};
   const pending=[0,0];
   const seen=new Set(next.seen);
+  const quotes=new Map();
   const events=[];
   const observed={listings:0,sales:0,invalid:0};
   for(const [rows,isListing] of [[listings,true],[sales,false]]){
     for(const row of rows){
       const event=normalizeEvent(row,isListing,now);
       if(!event){observed.invalid++;continue;}
-      if(isListing&&event.at<=previous){seen.add(event.key);continue;}
+      if(isListing&&event.at<=previous){
+        seen.add(event.key);
+        // The very first sweep may seed prices, but cannot fill a bid.
+        // A replay of an old quote in any later sweep must never re-arm it.
+        if(!state){
+          const prior=quotes.get(event.key);
+          if(!prior||prior.at<event.at||prior.at===event.at&&prior.priceNano>event.priceNano)quotes.set(event.key,event);
+        }
+        continue;
+      }
       if(!isListing&&event.at<=Math.max(resumed,state?.through?.[event.route]??previous))continue;
       events.push(event);
     }
@@ -162,15 +207,21 @@ export function advancePaper(state,{id,now,balance,baseline,proposed,listings=[]
   // At equal timestamps use the cheapest available ask first, and do not
   // fund a purchase from a simultaneous exit.
   events.sort((a,b)=>a.at-b.at||Number(b.listing)-Number(a.listing)||a.priceNano-b.priceNano||a.key.localeCompare(b.key));
-  const bought=books.map(book=>new Set([...book.open,...book.recent].map(row=>row.gift)));
+  const bought=books.map(book=>{
+    const serials=new Set(book.filled);
+    for(const row of [...book.open,...book.recent])serials.add(row.gift);
+    return serials;
+  });
   const saleEvents=new Set();
   for(const event of events){
     if(event.listing){
+      const prior=quotes.get(event.key);
+      if(prior?.at===event.at)continue; // sorted lowest first at equal timestamps
+      quotes.set(event.key,event);
       const known=seen.delete(event.key);
       seen.add(event.key);
-      if(known)continue;
-      observed.listings++;
-      books.forEach((book,i)=>enter(book,event,bought[i]));
+      if(!known)observed.listings++;
+      books.forEach((book,i)=>enter(book,event,bought[i],known,prior,resuming));
     }else{
       const key=event.key+':'+event.at;
       if(saleEvents.has(key))continue;
@@ -178,6 +229,7 @@ export function advancePaper(state,{id,now,balance,baseline,proposed,listings=[]
       through[event.route]=event.at;
       observed.sales++;
       books.forEach((book,i)=>{
+        observeBid(book,event,bought[i]);
         const proceeds=observeExit(book,event,bought[i],now)??0;
         // Never retroactively make late proceeds available to other bids.
         if(event.at<=previous)pending[i]+=proceeds;
@@ -187,9 +239,11 @@ export function advancePaper(state,{id,now,balance,baseline,proposed,listings=[]
   }
   replaceSignals(next.baseline,baseline,now);
   replaceSignals(next.proposed,typeof proposed==='function'?proposed(next.proposed):proposed,now);
+  rememberAsks(books,quotes);
   next.through={};
   for(const [index,book] of books.entries()){
     book.cashNano+=pending[index];
+    book.filled=[...bought[index]].slice(-MAX_SEEN);
     for(const row of [...book.open,...book.signals])next.through[venue(row)]=through[venue(row)]??now;
     for(const row of book.open)row.belowCost=(row.belowCost??[]).filter(item=>item.at>=now-3*DAY);
     book.risks=book.open.filter(row=>row.belowCost.length>=2).length;
@@ -220,6 +274,7 @@ const name=row=>[row.collection,row.model].map(s=>s.length>30?[...s].slice(0,25)
 const duration=ms=>(ms/3_600_000).toLocaleString('ru-RU',{maximumFractionDigits:1})+' ч';
 
 function bookText(book,title,now){
+  const metrics=book.observations;
   const locked=book.open.reduce((sum,row)=>sum+row.costNano,0);
   const stale=book.open.filter(row=>now-row.entryAt>3*DAY).length;
   const count=book.closed+book.open.length;
@@ -229,6 +284,7 @@ function bookText(book,title,now){
   return [
     title,
     `Активных слотов ${slotCount(book.signals)}${watch?' (из них в резерве '+watch+')':''}. Покупок ${count}, открыто ${book.open.length}, закрыто ${book.closed}.`,
+    metrics?`Уценок до лимита — ${metrics.cuts}, из них виртуальных покупок — ${metrics.cutEntries}. Продаж рынка в лимите — ${metrics.inLimit} из ${metrics.sales} по активным ставкам.`:null,
     extended?`Из них по расширенной истории ${extended}. Только для симуляции, минимум 4 разных номера за неделю и 8 за месяц.`:null,
     trial?`Тестовых ставок ${trial}. У них меньше подтверждений спроса. В реальный план их переносить нельзя.`:null,
     `Свободно ${money(book.cashNano)} TON, в подарках по себестоимости ${money(locked)} TON.`,
@@ -263,7 +319,8 @@ export function paperText(state){
     '',
     state.iterations===1?'Первый срез задаёт ставки. История до старта не используется для исполнения.':
       `В последнем срезе новых объявлений ${observed.listings}, продаж ${observed.sales}, непригодных записей ${observed.invalid}.`,
-    'Вход по новому объявлению в лимите. Условный выход по цели после двух продаж других экземпляров не дешевле цели на той же площадке. Учтены заданные комиссии и расходы.',
+    ...(baseline.observations?[`Уценки и продажи в лимите считаются с ${time.format(baseline.observations.since)} МСК. Продажи рынка сами по себе не засчитываются как покупки.`]:[]),
+    'Виртуальный вход по новому объявлению или уценке до лимита. Условный выход по цели после двух продаж других экземпляров не дешевле цели на той же площадке. Учтены заданные комиссии и расходы.',
     'В результате закрытых сделок нет переоценки открытых подарков. Учитывайте занятые средства и сроки ожидания.',
     'Это модель по наблюдениям Gift Satellite. Конкуренция и фактическое исполнение неизвестны. Реальные деньги не списываются.',
   ];

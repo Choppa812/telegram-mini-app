@@ -1,4 +1,4 @@
-// Only a privately confirmed proposal can create these jobs. Their input
+// Only a privately confirmed proposal or a scheduled owner policy can create these jobs. Their input
 // is the canonical stored plan, never the payload received from the queue.
 import {createHash} from 'node:crypto';
 import {readSatellite} from './satellite.js';
@@ -15,13 +15,17 @@ export const missingRead=reason=>['TEMPORARY_MARKET_UNAVAILABLE','EXACT_MARKET_U
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function reservePolicy(run,mapping,token){
  const terms={version:1,run:run.id,confirmation:token,expiresAt:approvalDeadline(run),
+  ...(run.maxPerCollection===3?{independentModels:true}:{}),
+  ...(run.automatic?{automatic:true}:{}),
   inventory:run.slots.map(s=>s._id).sort(),candidates:mapping.reserves};
  return {terms,hash:digest(terms),used:[],pending:[],serial:0};
 }
 function permitted(plan,now){
  const p=plan?.reservePolicy,t=p?.terms;
- return !!t&&t.version===1&&plan.partial===true&&t.run===plan.id&&!!plan.approvalToken&&t.confirmation===plan.approvalToken&&
-  t.expiresAt>now&&p.hash===digest(t)&&t.candidates.length<=10&&!p.hold;
+ const authorized=t?.automatic?plan?.automatic&&plan.authority==='weekly-v1'&&t.confirmation===plan.authority:
+  !plan?.automatic&&!!plan?.approvalToken&&t?.confirmation===plan.approvalToken;
+ return !!t&&t.version===1&&plan.partial===true&&t.run===plan.id&&authorized&&
+  t.expiresAt>now&&p.hash===digest(t)&&t.candidates.length<=10&&!p.hold&&!p.cancelled;
 }
 export function sameInventory(plan,slots){
  const ids=plan.reservePolicy.terms.inventory;
@@ -71,11 +75,12 @@ function choose(plan,job,row,slots){
  for(let i=job.candidate;i<p.terms.candidates.length;i++){
   const candidate=p.terms.candidates[i];
   if(p.used.includes(i)||candidate.backdrop!=='Black'||!supportsVenue(candidate.venue))continue;
-  if(candidate.collection==='Chill Flame'&&slots.filter(s=>s.collectionName==='Chill Flame'&&s.portalsAutobuy===true).length>=3)continue;
+  if(slots.filter(s=>s.collectionName===candidate.collection&&s.portalsAutobuy===true).length>=3)continue;
   if(slots.some(s=>s.portalsAutobuy===true&&overlapsPartial(s,candidate)))continue;
   job.candidate=i;
   return {...candidate,slot:row.slot,subscriptionId:row.subscriptionId,original:job.original.collectionName,
-   ceiling:Math.min(candidate.ceiling,row.ceiling),replaces:job.original,reserveRank:i+1};
+   ceiling:p.terms.independentModels&&(candidate.collection!==row.collection||candidate.model!==row.model)
+     ?candidate.ceiling:Math.min(candidate.ceiling,row.ceiling),replaces:job.original,reserveRank:i+1};
  }
 }
 
@@ -86,6 +91,7 @@ export async function processReserve(message,{store,key,send,enqueue,apply=apply
  try{
   plan=await store.getActiveResearchPlan();
   if(plan?.id!==message.run||plan.status!=='completed'||!permitted(plan,clock())||await store.isPaused())return;
+  if(plan.automatic&&!await store.isAutopilotEnabled())return;
   const p=plan.reservePolicy,job=nextJob(p);
   if(!job)return;
   if(p.pendingWrite){
@@ -115,17 +121,18 @@ export async function processReserve(message,{store,key,send,enqueue,apply=apply
   }else{
    const candidate=choose(plan,job,row,slots);
    if(!candidate)finish(`Слот №${job.slot} остаётся свободным. Подходящий запас исчерпан.`);
+   else if(plan.automatic&&(!candidate.automatic||!candidate.weekly))finish('Не удалось проверить правила замены. /applystatus');
    else{
     const beforeWrite=async({price,slots:current}={})=>{
      if(!permitted(plan,clock())||!sameInventory(plan,current)||!Number.isFinite(price)||price<=0||
         price>candidate.ceiling||!samePartialSlot(current.find(s=>s._id===job.id),job.original))throw Error('SLOT_CHANGED');
-     if(await store.isPaused())throw Error('AUTOMATION_PAUSED');
+     if(await store.isPaused()||plan.automatic&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
      // Publish the exact assignment before the only permitted PUT.
      p.pendingWrite={slot:job.slot,revision:job.revision,price};
      Object.assign(candidate,{partialPrice:price,partialSkipped:true});
      plan.rows[plan.rows.indexOf(row)]=candidate;
      await store.saveActiveResearchPlan(plan);
-     if(await store.isPaused()||!permitted(plan,clock()))throw Error('AUTOMATION_PAUSED');
+     if(await store.isPaused()||!permitted(plan,clock())||plan.automatic&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
     };
     try{
      const result=await apply(job.slot,key,{portfolio:[candidate],allowManualActivation:true,allowApprovedReplacement:true,beforeWrite});
@@ -136,6 +143,7 @@ export async function processReserve(message,{store,key,send,enqueue,apply=apply
       if(job.candidate>=0)p.used.push(job.candidate);
       if(result.fallbackSnapshot)candidate.fallbackSnapshot=result.fallbackSnapshot;
       delete candidate.partialSkipped;
+      if(result.expectedExit)candidate.expectedExit=result.expectedExit;
       delete p.pendingWrite;
       const index=plan.results.findIndex(r=>r.slot===job.slot);
       if(index>=0)plan.results[index]={...result,reserveRank:candidate.reserveRank};
@@ -152,10 +160,24 @@ export async function processReserve(message,{store,key,send,enqueue,apply=apply
     }
    }
   }
+  if(notice&&!p.hold){
+   (p.summary??=[]).push({slot:job.slot,applied:!plan.rows.find(r=>r.subscriptionId===job.id)?.partialSkipped});
+  }
   await store.saveActiveResearchPlan(plan);
   if(!await store.isPaused()){
    await scheduleReserve(plan,enqueue,clock());
-   if(notice)await send(notice);
+   if(notice&&p.hold)await send(notice);
+   else if(!p.pending.length&&p.summary?.length){
+    const success=p.summary.filter(i=>i.applied);
+    const rows=success.map(i=>plan.rows.find(r=>r.slot===i.slot)).filter(Boolean);
+    const missed=p.summary.filter(i=>!i.applied);
+    await send([`Замены Black · подтверждено ${success.length}/${p.summary.length}`,
+     ...rows.slice(0,6).map(r=>`№${r.slot} ${r.collection} / ${r.model} · ${r.partialPrice.toFixed(2)}${r.expectedExit?' → ~'+r.expectedExit.toFixed(2):''} TON`),
+     missed.length?'Без замены · №'+missed.map(i=>i.slot).join(', '):null,
+     'Сверка слотов · /applystatus'].filter(Boolean).join('\n'));
+    delete p.summary;
+    await store.saveActiveResearchPlan(plan);
+   }
   }
  }finally{await store.releaseBidLease(lease);}
 }

@@ -1,5 +1,7 @@
 import { splitTelegramText } from './portfolio-research.js';
 import { menuCommand } from './bot-menu.js';
+import {learningText} from './learning.js';
+import {stopPendingAuto} from './automatic.js';
 
 export const STOP_NOTICE = 'Автонастройка и ежедневные сообщения остановлены до /resume. Уже отправленный запрос может завершиться. Автопокупка в Gift Satellite продолжает работать по ранее установленным лимитам.';
 
@@ -13,6 +15,13 @@ function safeFailureCode(error) {
 
 export function reportText(report) {
   if (!report) return 'Отчётов пока нет.';
+  if(report.status==='completed'&&Number.isInteger(report.checked)){
+    const time=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    const at=Number.isFinite(Date.parse(report.date))?' · '+time.format(Date.parse(report.date))+' МСК':'';
+    const details=(report.details??[]).filter(s=>/неподтвержд|не подтвержд|сбой|требуется|без изменений из-за/i.test(s));
+    return [`Пересчёт Black${at}`,`Проверено ${report.checked} · изменений ${report.changed??0}`,
+      ...details.slice(-2),'Сверить слоты · /applystatus'].join('\n');
+  }
   const states = { in_progress:'Проверка слотов продолжается', paused: 'Автонастройка на паузе', disconnected: 'API Gift Satellite ещё не подключён', blocked: 'Настройка цен заблокирована', completed: 'Настройка завершена', error: 'Проверка не завершена' };
   return [
     `Gift Satellite — ежедневный отчёт\n${report.date}`,
@@ -36,6 +45,23 @@ export async function handleCommand(update, { ownerId, store, send, checkApi, ma
   m = {...m,text:menuCommand(typeof m.text==='string' ? m.text.trim() : '')};
   const command = (m.text || '').trim().split(/\s/)[0].split('@')[0].toLowerCase();
   if (!Number.isSafeInteger(update.update_id)) return false;
+  if(command==='/learning'){
+    await send(learningText(await store.getLearning()));return true;
+  }
+  if(command==='/manual'||command==='/auto'){
+    const enabled=command==='/auto';
+    if(enabled&&m.text.trim()!=='/auto Black'){
+      await send('Авто · реальные покупки Black в пределах свободного баланса, до 3 моделей коллекции. Продажи вручную. Для включения отправьте /auto Black.');
+      return true;
+    }
+    const saved=await store.setAutopilot(update.update_id,enabled);
+    const actual=await store.isAutopilotEnabled();
+    if(!actual&&!enabled)await stopPendingAuto(store);
+    if(!saved)return true;
+    await send(actual?'Подбор по расписанию включён. Пауза и действующие ставки сохранены.':
+      'Новые ставки по согласованию. Действующие заявки сохранены. Вернуть автоподбор · /auto');
+    return true;
+  }
   if(command==='/buychances'){
     let report;
     try { report=await buyChances(); }

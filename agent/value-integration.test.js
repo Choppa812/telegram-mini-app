@@ -101,16 +101,17 @@ function trial(){
  return {deps,queue,out,calls,state:()=>state,advance:()=>{time+=hour;},pause:()=>{paused=true;}};
 }
 const update=(text,id=1)=>({update_id:2,message:{text,chat:{type:'private',id:1},from:{id}}});
-test('button is read-only, scoped to owner and isolated from real bids across successive sweeps',async()=>{
+test('hidden observation sweeps run silently, only the private owner diagnostic can read results',async()=>{
  const t=trial(),{deps,queue,out,calls}=t;
  const label='Виртуальная торговля';
- assert.equal(menuCommand(label),'/paper');
- assert.ok(menuKeyboard('abc').keyboard.flat().some(b=>b.text===label));
+ assert.equal(menuCommand(label),label);
+ assert.ok(!menuKeyboard('abc').keyboard.flat().some(b=>b.text===label));
  assert.equal(await handlePaper(update('/paperstart',2),deps),false);
  await handlePaper(update(label),deps);
  assert.equal(queue.length,0);assert.equal(calls.length,0);
  await handlePaper(update('/paperstart'),{...deps,now});
- assert.match(out.at(-1),/Идёт наблюдение/);
+ assert.equal(queue.length,0);assert.equal(calls.length,0);
+ assert.equal(await startPaper({...deps,now,source:'timer'}),'started');
  const first=queue.shift();
  await processPaperStep(first,deps);
  await processPaperStep(first,deps);
@@ -127,6 +128,11 @@ test('button is read-only, scoped to owner and isolated from real bids across su
   assert.equal(book.open[0].entryNano,44e9);assert.equal(book.cashNano,54.68e9);
  }
  assert.match(await paperReport(deps.store),/Срезов 2/);
+ assert.equal(out.length,0);
+ assert.equal(await handlePaper(update('/paper',2),deps),false);
+ assert.equal(out.length,0);
+ assert.equal(await handlePaper(update('/paper'),deps),true);
+ assert.match(out.at(-1),/Срезов 2/);
  assert.deepEqual(calls,['/user/me','/user/subscriptions','/user/me','/user/subscriptions']);
 });
 test('a pause before queue delivery prevents both simulation and real actions',async()=>{

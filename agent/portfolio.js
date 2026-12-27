@@ -3,6 +3,7 @@ import { readVariant } from './variants.js';
 import { LISTING_MARKETS, readCrossMarket,deniedBook,isTransientBookError } from './cross.js';
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
+import {weeklyLimit,provenDemand} from './weekly-pricing.js';
 import {valuePick,matchesVenue,supportsVenue,venueFlags,buySwitches,sameBuySwitches,knownBuySwitches} from './value-policy.js';
 import {limitPick} from './limit-value.js';
 import {fallbackPick} from './fallback-pricing.js';
@@ -66,7 +67,7 @@ function partialGuard(plan,slots,activate,previous){
   if(others.some(s=>overlapsPartial(s,plan)))return changed();
   if(activate){
     if(!isPartialFree(slot)||!plan.replaces||!samePartialSlot(slot,plan.replaces)||
-       plan.collection==='Chill Flame'&&others.length>=3)return changed();
+       others.length>=3)return changed();
     return null;
   }
   if(slot.portalsAutobuy===false)return skip('PARTIAL_INACTIVE');
@@ -145,19 +146,27 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if([401,403].includes(history?.status))throw Error('MARKET_ACCESS_DENIED');
   if(isTransientBookError('HTTP_'+history?.status))throw Error('TEMPORARY_MARKET_UNAVAILABLE');
   if(!history?.ok||!history.complete)throw new Error('EXACT_SALES_UNAVAILABLE');
-  const weak=history.week.count<plan.minWeek||history.day.count<(limitMode?0:plan.minDay||2)||!Number.isFinite(history.week.q1)||
+  let weak=history.week.count<plan.minWeek||history.day.count<(limitMode?0:plan.minDay||2)||!Number.isFinite(history.week.q1)||
      (plan.pricing==='competitive'&&!Number.isFinite(history.day.q1));
+  const excess=plan.trimExcess&&plan.partial&&!activatePartial&&slotsResponse.data.filter(s=>s.portalsAutobuy&&s.collectionName===plan.collection).length>3;
+  if(excess)weak=true;
   let market,valued,detail;
   const pricingInfo={};
   if(useValue&&!weak){
     const balance=Number(profileResponse.data.tonBalance);
     if(!Number.isFinite(balance)||balance<0)throw Error('INVALID_BALANCE');
     if(!balance)return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
-    market=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model,{captureListings:true,...(fallback?{retryMissing:true}:{})});
+    market=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model,{captureListings:true,...(fallback||plan.weekly?{retryMissing:true,parallelBooks:true}:{})});
     if(deniedBook(market))throw Error('MARKET_ACCESS_DENIED');
+    const rule=plan.weekly?weeklyLimit(plan,history,market,Date.now()):null;
+    if(rule?.error&&rule.error!=='INSUFFICIENT_UNIQUE_SALES')throw Error(rule.error);
     const pick=fallback?fallbackPick:limitMode?limitPick:valuePick;
-    valued=pick(plan,history,market,{balance,now,marketNow:Date.now(),cap:plan.ceiling,venue:plan.venue,
+    valued=pick(plan,history,market,{balance,now,marketNow:Date.now(),cap:Math.min(plan.ceiling,rule?.cap??Infinity),venue:plan.venue,
       allowWatch:plan.allowWatch===true,explain:reason=>{detail=reason;}});
+    if(rule?.error)valued={reason:rule.error};
+    if(plan.automatic&&(!rule||!provenDemand(rule,valued.value,valued.ceiling,now))&&valued.value)
+      valued={reason:'NO_REPEATED_FOLLOW_THROUGH'};
+    if(rule&&valued.value)Object.assign(pricingInfo,{expectedExit:valued.value.exit,discount:rule.discount,net:valued.value.net});
     if(valued.snapshot&&valued.value?.coverage===4)pricingInfo.fallbackSnapshot=valued.snapshot;
     if(valued.value?.fallbackMode)pricingInfo.fallbackMode=valued.value.fallbackMode;
     if(valued.value?.missingMarket)pricingInfo.missingMarket=valued.value.missingMarket;
@@ -182,6 +191,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
       if(skip)return skip;
     }
     if(!current||current._id!==slot._id||current.portalsAutobuy!==true||current.collectionName!==slot.collectionName||!same(current.modelNames,slot.modelNames)||!same(current.backdropNames,slot.backdropNames)||current.portalsAutobuyQuantity!==slot.portalsAutobuyQuantity||Number(current.portalsAutobuyMaxPrice)!==Number(slot.portalsAutobuyMaxPrice))throw new Error('SLOT_CHANGED_DURING_ANALYSIS');
+    if(excess&&latest.data.filter(s=>s.portalsAutobuy&&s.collectionName===plan.collection).length<=3)
+      return {slot:slotNumber,changed:false,reason:'ALREADY_SET'};
     const body=subscriptionBody(current,{models:current.modelNames||[]},current.portalsAutobuyMaxPrice);
     Object.assign(body,{backdropNames:current.backdropNames||[],portalsAutobuy:false,portalsAutobuyQuantity:0,autobuyTg:false,autobuyPortals:false,autobuyTonnel:false,autobuyMrkt:false});
     await beforeWrite();
@@ -192,7 +203,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
     if(!saved||saved.portalsAutobuy!==false||saved.portalsAutobuyQuantity!==0||
        plan.partial===true&&(saved.collectionName!==plan.collection||!same(saved.modelNames,[plan.model])||
         !same(saved.backdropNames,['Black'])||!sameBuySwitches(saved,body)))throw new Error('DISABLE_NOT_VERIFIED');
-    return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,disabled:true,reason:'INSUFFICIENT_EXACT_SALES',
+    return {slot:slotNumber,changed:true,collection:plan.collection,model:plan.model,disabled:true,reason:excess?'COLLECTION_LIMIT':'INSUFFICIENT_EXACT_SALES',
       ...(plan.partial?{disabledSnapshot:partialSlotSnapshot(saved)}:{})};
   }
   market??=await marketReader(plan.collection,key,fetcher,pause,backdrop,plan.model);
@@ -239,6 +250,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
     if(checkAt-valued.snapshot.observedAt>900000||market.rows.some(r=>!r.error&&checkAt-r.observedAt>120000))
       throw Error('TEMPORARY_MARKET_UNAVAILABLE');
   }
+  if(plan.weekly&&(!pricingInfo.expectedExit||market.rows.some(r=>Date.now()-r.observedAt>120000)))
+    throw Error('TEMPORARY_MARKET_UNAVAILABLE');
   await beforeWrite({price,slots:latestSlots.data});
   await writeSubscription(current._id,body,key,fetcher);
   // Retry only the GET of an unchanged old snapshot. A different live
@@ -286,7 +299,7 @@ export async function applyPortfolio(key, options={}) {
       else result.lastPrice=row.price;
     }
     result.details.push(row.changed
-      ? row.disabled ? `#${row.slot} ${row.collection} / ${row.model}: выключен — мало точных продаж`
+      ? row.disabled ? `#${row.slot} ${row.collection} / ${row.model} · выключен — ${row.reason==='COLLECTION_LIMIT'?'лимит коллекции':'недостаточно спроса'}`
       : `#${row.slot} ${row.collection} / ${row.model} / ${row.backdrop}: ${row.price.toFixed(2)} TON; ${row.daySales}/${row.weekSales} продаж${row.missingMarket?' · 3/4 без '+row.missingMarket:''}${row.fallbackMode?.includes('lower')?' · снижена цена выхода':''}`
       : `#${row.slot} ${plan.collection} / ${plan.model}: ${partialNotes[row.reason]??row.reason}`);
     if (options.onProgress) await options.onProgress({ ...result, details:[...result.details] });

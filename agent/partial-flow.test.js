@@ -11,12 +11,12 @@ import {applyStatus} from './apply-status.js';
 const clone=v=>JSON.parse(JSON.stringify(v));
 async function setup({existing=false,scheduled=false,weak=false}={}){
  const live=Array.from({length:32},(_,i)=>({_id:String(i),portalsAutobuy:i<9,
-   ...venueFlags(i<9?'mrkt':null),modelNames:['M'+i],collectionName:'Gift',backdropNames:['Black'],
+   ...venueFlags(i<9?'mrkt':null),modelNames:['M'+i],collectionName:i===1||i>=9?'Gift':'Other '+Math.floor(i/3),backdropNames:['Black'],
    portalsAutobuyQuantity:i<9?1:0,portalsAutobuyMaxPrice:40}));
  const model=existing?'M1':'Other';
  const now=Date.now();
  let active={id:'previous',status:'completed',rows:live.map((s,i)=>({
-  slot:i+1,subscriptionId:s._id,collection:'Gift',model:s.modelNames[0],backdrop:'Black',
+  slot:i+1,subscriptionId:s._id,collection:s.collectionName,model:s.modelNames[0],backdrop:'Black',
   pricing:'competitive',ceiling:50,minWeek:8,minDay:2}))};
  let run=null,paused=false;
  const sent=[],queue=[],saved=[];

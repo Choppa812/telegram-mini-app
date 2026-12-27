@@ -9,15 +9,15 @@ import {planView} from './bot-views.js';
 import {venueFlags} from './value-policy.js';
 
 const now=Date.now();
-const target=model=>({collection:'Gift',backdrop:'Black',model});
-const sales=model=>[30,50,100].map((h,i)=>({
+const target=(model,collection='Gift')=>({collection,backdrop:'Black',model});
+const sales=(model,collection)=>[30,50,100].map((h,i)=>({
  number:i+1,soldAt:new Date(now-h*3600000).toISOString(),market:'mrkt',
- normalizedPrice:50,collectionName:'Gift',modelName:model,backdropName:'Black'
+ normalizedPrice:50,collectionName:collection,modelName:model,backdropName:'Black'
 }));
 
 async function fixture(count,live){
  const slots=Array.from({length:count},(_,i)=>({_id:String(i),portalsAutobuy:i<live,
-  ...venueFlags(i<live?'mrkt':null),modelNames:['Existing'+i],collectionName:'Gift',backdropNames:['Black'],
+  ...venueFlags(i<live?'mrkt':null),modelNames:['Existing'+i],collectionName:'Active '+Math.floor(i/3),backdropNames:['Black'],
   portalsAutobuyQuantity:i<live?1:0,portalsAutobuyMaxPrice:40}));
  const queue=[],sent=[];
  let active=null,run=null;
@@ -29,18 +29,19 @@ async function fixture(count,live){
  await startResearch({...args,all:true});
  const deps={...args,scan:async(_,opts)=>{
   assert.equal(opts.limitDiscovery,true);
-  return {catalogTotal:1,startedAt:new Date(now).toISOString(),collections:[{collection:'Gift',complete:true,
-   combinations:Array.from({length:count+2},(_,i)=>{
-    const r=target('Winter'+i);
-    return {...r,day:{count:0},week:{count:3},distinctWeek:3,limitEvidence:limitEvidence(r,sales(r.model),now)};
+  const first=opts.offset*3,collection='Gift '+opts.offset;
+  return {catalogTotal:Math.ceil((count+2)/3),startedAt:new Date(now).toISOString(),collections:[{collection,complete:true,
+   combinations:Array.from({length:Math.min(3,count+2-first)},(_,i)=>{
+    const r=target('Winter'+(i+first),collection);
+    return {...r,day:{count:0},week:{count:3},distinctWeek:3,limitEvidence:limitEvidence(r,sales(r.model,collection),now)};
    })}]};
- },variantReader:async (_,model)=>({ok:true,complete:true,day:{count:0},week:{count:3,q1:50},
-  valueSales:sales(model),historyDays:30}),supplyReader:async()=>({}),
- marketReader:async(_,key,fetcher,wait,backdrop,model,opts)=>{
+ },variantReader:async (collection,model)=>({ok:true,complete:true,day:{count:0},week:{count:3,q1:50},
+  valueSales:sales(model,collection),historyDays:30}),supplyReader:async()=>({}),
+ marketReader:async(collection,key,fetcher,wait,backdrop,model,opts)=>{
   assert.equal(opts.captureListings,true);
   assert.equal(opts.parallelBooks,true);
   if(model==='Winter0')throw Error('NETWORK');
-  return {ok:true,...target(model),rows:['tg','mrkt','onchain','portals'].map(market=>market==='mrkt'?
+  return {ok:true,...target(model,collection),rows:['tg','mrkt','onchain','portals'].map(market=>market==='mrkt'?
    {market,floor:50,listings:[{price:50,number:100},{price:51,number:101}]}:{market,floor:null,listings:[]})};
  }};
  while(queue.length)await processResearchStep(queue.shift(),deps);

@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import {beginLearning,includeDue,observeQuote,completeLearning} from './learning.js';
+import {weeklyLimit,evidenceSummary} from './weekly-pricing.js';
+import {freeForAutomatic,publishAutomatic,autoSummary} from './automatic.js';
 import { readVariant } from './variants.js';
 import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { readSatellite } from './satellite.js';
@@ -106,7 +109,16 @@ function recentSnapshots(rows,now){
 async function finalizeResearch(run,store,key,accountReader){
  let problem;
  if(hasReserves(run)){
+  await completeLearning(run,store);
+  if(run.automatic){
+   run.screened=run.qualified.length;
+   run.qualified=run.qualified.filter(r=>r.weekly?.confirmed);
+  }
   problem=await refreshResearchInventory(run,accountReader,key);
+  if(run.automatic&&!problem){
+   run.autoFree=freeForAutomatic(run.slots,await store.getActiveResearchPlan());
+   Object.assign(run,selectWithReserves(run));
+  }
   run.status=run.selected.length===slotTarget(run)?'completed':'insufficient';
   delete run.marketSnapshots;
  }
@@ -152,7 +164,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    const active=await store.getActiveResearchPlan();
    if(active?.status==='applying')return {status:'busy'};
    if(previous?.scheduledDay===scheduledDay&&['completed','insufficient'].includes(previous.status)){
-    if(!previous.notifiedAt){await sendScheduledResearch(previous,store,send);}
+    if(!previous.notifiedAt){await sendScheduledResearch(previous,store,send,{enqueue,key,accountReader});}
     return {status:'completed',duplicate:true};
    }
    if(runningResearch(previous)){
@@ -193,11 +205,14 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    const run={id:randomUUID(),scope:'Black',fullCatalog:true,valuationVersion:VALUATION_VERSION,limitSearch:true,
     status:'discovering',startedAt:Date.now(),progressAt:Date.now(),
     index:0,balance,slotTarget:subs.data.length,slots:subs.data,candidates,selected:[],qualified:[],rejected:[],
-    reserveTarget:RESERVE_TARGET,reserves:[],
+    reserveTarget:RESERVE_TARGET,reserves:[],maxPerCollection:3,
+    weekly:!!store.isAutopilotEnabled,automatic:!!scheduledDay&&!!await store.isAutopilotEnabled?.(),
     marketSnapshots:recentSnapshots([...ceilings,...(previous?.qualified??[])],Date.now()),
     approvedCaps:approvedCeilings(ceilings),previousKey:previousKey(approved),
     coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,peers:{},supply:{},
     scheduledDay:scheduledDay||(sameInventory?previous.scheduledDay:undefined)};
+   if(run.automatic)run.autoFree=freeForAutomatic(run.slots,approved);
+   await beginLearning(run,store);
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research',run:run.id,index:0,...(run.status==='discovering'?{discoveryIndex:run.discoveryIndex}:{})},{idempotencyKey:run.id+':all:0',retentionSeconds:604800});
    return researchText(run);
@@ -291,7 +306,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
   const run=await store.getResearchRun();if(!run||run.id!==message.run)return;
   if((run.scheduledDay||run.limitSearch)&&await store.isPaused?.())return;
   if(!['running','discovering'].includes(run.status)){
-   if((run.scheduledDay||hasReserves(run))&&finished(run)&&!run.notifiedAt)await sendScheduledResearch(run,store,send);
+   if((run.scheduledDay||hasReserves(run))&&finished(run)&&!run.notifiedAt)await sendScheduledResearch(run,store,send,{enqueue,key,accountReader});
    return;
   }
   if(run.status==='discovering'){
@@ -336,15 +351,16 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
       run.status=run.retryCursor<run.retryIndices.length?'discovering':run.index<run.candidates.length?'running':run.selected.length===slotTarget(run)?'completed':'insufficient';
      }else{
       run.coverage.push(...coverage);
+      if(run.discoveryIndex>=result.catalogTotal)includeDue(run);
       run.status=run.discoveryIndex<result.catalogTotal?'discovering':run.candidates.length?'running':'insufficient';
      }
      if(finished(run))await finalizeResearch(run,store,key,accountReader);
     }else run.status=run.index<run.candidates.length?'running':run.discoveryIndex<result.catalogTotal?'discovering':'insufficient';
     run.progressAt=Date.now();
     await store.saveResearchRun(run);
-    if(!run.scheduledDay&&['completed','insufficient'].includes(run.status))await sendScheduledResearch(run,store,send);
-    else if(!run.scheduledDay&&run.discoveryIndex%10===0)try{await send(researchText(run));}catch{}
-    if(run.scheduledDay&&['completed','insufficient'].includes(run.status))await sendScheduledResearch(run,store,send);
+    if(!run.scheduledDay&&['completed','insufficient'].includes(run.status))await sendScheduledResearch(run,store,send,{enqueue,key,accountReader});
+    else if(!run.scheduledDay&&!run.maxPerCollection&&run.discoveryIndex%10===0)try{await send(researchText(run));}catch{}
+    if(run.scheduledDay&&['completed','insufficient'].includes(run.status))await sendScheduledResearch(run,store,send,{enqueue,key,accountReader});
    }
    await store.releaseCatalogLease(lease);
    if(run.status==='discovering')await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index,discoveryIndex:run.discoveryIndex},{idempotencyKey:run.id+':discover:'+run.discoveryIndex,retentionSeconds:604800});
@@ -366,13 +382,14 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    let history;
    try{history=await variantReader(collection,model,backdrop,key,{maxPages:useValue?36:100,now,includeSales:true,excludeRetiredMarkets:true,valueHistory:useValue});}
    catch(error){if(run.limitSearch||error.message==='INVALID_VARIANT_REQUEST')history={ok:false,complete:false};else throw error;}
+   observeQuote(run,candidate,history,now);
    const {sales,valueSales,...stats}=history;
    history=stats;
    if(!history.ok||!history.complete)reason='EXACT_SALES_UNAVAILABLE';
    else if(!useValue&&history.day.count>=2&&history.week.count>=8&&!consistentPrices(history))reason='INCONSISTENT_EXACT_PRICES';
    const extended=useValue&&run.limitSearch===true;
    const strict=history.day?.count>=2&&history.week?.count>=8;
-   if(history.ok&&history.complete&&(strict||extended&&history.week.count>=3)&&(useValue||consistentPrices(history))){
+   if(!candidate.studyOnly&&history.ok&&history.complete&&(strict||extended&&history.week.count>=3)&&(useValue||consistentPrices(history))){
     const liveSlot=run.scheduledDay&&store.saveMarketObservation&&run.slots?.find(slot=>slot._id&&slot.portalsAutobuy===true&&
       slot.collectionName===collection&&slot.modelNames?.length===1&&slot.modelNames[0]===model&&
       slot.backdropNames?.length===1&&slot.backdropNames[0]===backdrop);
@@ -388,7 +405,8 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
     if(useValue&&(market.ok||hasReserves(run)&&market.rows?.length===LISTING_MARKETS.length)&&floors.length){
      const supply=run.supply??={};
      if(!Object.hasOwn(supply,collection))supply[collection]=await supplyReader(collection,key);
-     const cap=Math.min(run.balance/1.03,candidate.approvedCeiling??Infinity,run.approvedCaps?.[identity(candidate)]??Infinity);
+     const rule=run.weekly?weeklyLimit(candidate,{...history,valueSales},market,Date.now()):null;
+     const cap=Math.min(run.balance/1.03,candidate.approvedCeiling??Infinity,run.approvedCaps?.[identity(candidate)]??Infinity,rule?.cap??Infinity);
      const options={now,balance:run.balance,cap,context:priceContext(run,collection,model)};
      let pick=!market.ok?{reason:'EXACT_MARKET_UNAVAILABLE'}:strict?valuePick(candidate,{...history,valueSales},market,options):{reason:'INSUFFICIENT_EXACT_SALES'};
      // Never relax an already active bid. Only a new proposal for a free
@@ -397,10 +415,26 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
       pick=hasReserves(run)?fallbackPick(candidate,{...history,valueSales},market,
        {...options,marketNow:Date.now(),snapshot:run.marketSnapshots?.[identity(candidate)]}):
        limitPick(candidate,{...history,valueSales},market,options);
+     if(rule?.error)pick={reason:rule.error};
+     // A route that was ranked first by projected margin may have no realistic
+     // entry. Check other supported venues on the same captured books too.
+     if(run.automatic&&rule&&!rule.error&&!evidenceSummary(rule,pick,now)?.confirmed&&
+        !run.slots.some(s=>s.portalsAutobuy&&overlapsPartial(s,candidate))){
+      const viable=[];
+      for(const venue of Object.keys(BUY_MARKETS)){
+       const cfg={...options,venue,marketNow:Date.now()};
+       const base=strict?valuePick(candidate,{...history,valueSales},market,cfg):null;
+       const choice=evidenceSummary(rule,base,now)?.confirmed?base:
+        fallbackPick(candidate,{...history,valueSales},market,cfg);
+       if(evidenceSummary(rule,choice,now)?.confirmed)viable.push(choice);
+      }
+      if(viable.length)pick=viable.sort(byEvidence)[0];
+     }
      if(pick.value){
       const {value,ceiling}=pick;
       const marketSummary={...market,rows:market.rows.map(({listings,...row})=>row)};
       selected={collection,model,backdrop,ceiling,minWeek:value.mode==='limit'?3:8,pricing:'value',value,history,market:marketSummary,checkedAt:Date.now()};
+      if(rule)selected.weekly=evidenceSummary(rule,pick,now);
       if(hasReserves(run)&&value.mode==='limit'){
        selected.fallbackAllowed=true;
        if(pick.snapshot)selected.fallbackSnapshot=pick.snapshot;
@@ -426,7 +460,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
      else run.selected=run.limitSearch?selectAdditions(run):rankResearch(run.qualified,slotTarget(run));
     }
     else run.selected.push(selected);
-   }else run.rejected.push({collection,model,backdrop,reason});
+   }else if(!candidate.studyOnly)run.rejected.push({collection,model,backdrop,reason});
    run.index++;
    run.status=run.fullCatalog?(run.index<run.candidates.length?'running':run.selected.length===slotTarget(run)?'completed':'insufficient'):
     run.selected.length===slotTarget(run)?'completed':run.index===run.candidates.length?(run.discoveryIndex===undefined||run.discoveryIndex<run.discoveryTotal?'discovering':'insufficient'):'running';
@@ -434,7 +468,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    if(run.status==='discovering'&&run.discoveryIndex===undefined)run.discoveryIndex=0;
    run.progressAt=Date.now();
    await store.saveResearchRun(run);
-   if(!run.scheduledDay&&!(hasReserves(run)&&finished(run))&&(run.status!=='running'||run.index%(run.limitSearch&&run.candidates.length>100?25:10)===0))try{
+   if(!run.scheduledDay&&!run.maxPerCollection&&!(hasReserves(run)&&finished(run))&&(run.status!=='running'||run.index%(run.limitSearch&&run.candidates.length>100?25:10)===0))try{
     const parts=run.status==='running'
      ? [`Проверено сочетаний ${run.index}/${run.candidates.length}. ${selectionSummary(run)} Итоговый список придёт после завершения.`]
      : splitTelegramText(researchText(run));
@@ -442,7 +476,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
      await send(part,index===parts.length-1?researchOptions(run):{});
     }
    }catch{}
-   if((run.scheduledDay||hasReserves(run))&&finished(run))await sendScheduledResearch(run,store,send);
+   if((run.scheduledDay||hasReserves(run))&&finished(run))await sendScheduledResearch(run,store,send,{enqueue,key,accountReader});
   }
   if(run.status==='discovering'){
    await store.releaseCatalogLease(lease);
@@ -456,8 +490,15 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
   return run.status;
  }finally{await store.releaseCatalogLease(lease);}
 }
-async function sendScheduledResearch(run,store,send){
+async function sendScheduledResearch(run,store,send,deps){
  if(!send||run.notifiedAt||await store.isPaused?.())return;
+ if(run.automatic){
+  const reason=await publishAutomatic(run,{store,...deps});
+  if(reason&&!await store.isPaused())await send(autoSummary(run,reason));
+  run.notifiedAt=Date.now();
+  await store.saveResearchRun(run);
+  return;
+ }
  const parts=splitTelegramText(researchText(run));
  for(let i=run.reportPartsSent||0;i<parts.length;i++){
   if(await store.isPaused?.())return;
@@ -514,6 +555,18 @@ function entrySummary(run){
 }
 export function researchText(run,{offerConfirmation=true}={}){
  if(!run)return 'Подбор портфеля ещё не запущен.';
+ if(run.maxPerCollection===3&&run.weekly){
+  const count=run.coverage.length,full=run.coverage.filter(c=>c.complete).length;
+  const title=`Black · ${slotTarget(run)} слотов · до 3 на коллекцию`;
+  if(!finished(run))return [title,
+   run.status==='discovering'?`Сбор продаж · ${count}/${run.discoveryTotal??'…'} коллекций`:
+    `Сверка предложений · ${run.index}/${run.candidates.length}`,
+   'Итог пришлю после проверки.'].join('\n');
+  const stats=`История за неделю · ${full}/${run.discoveryTotal} коллекций · ${run.index} проверок`;
+  const body=run.partialPreview?.error||(!isPartialResearch(run)?'Подходящих новых ставок нет.':
+   offerConfirmation?confirmationText(run):selectionSummary(run));
+  return [title,stats,body].join('\n');
+ }
  const trials=['completed','insufficient'].includes(run.status)?trialCandidates(run.revisedAt?run.selected:run.qualified||run.selected):[];
  const done=['completed','insufficient'].includes(run.status);
  const supplemental=run.limitSearch&&done&&run.partialPreview&&!run.partialPreview.error;
