@@ -7,6 +7,8 @@ import {limitPick,limitSales} from './limit-value.js';
 import {fallbackPick} from './fallback-pricing.js';
 import {valuePick,venueLabel,supportsVenue} from './value-policy.js';
 import {samePartialSlot,isPartialFree} from './partial-plan.js';
+import {freeForAutomatic} from './automatic.js';
+import {weeklyLimit,evidenceSummary} from './weekly-pricing.js';
 
 const reasons={
  TEMPORARY_MARKET_UNAVAILABLE:'Не хватает свежих цен площадок для резервного расчёта. Нужна повторная проверка.',
@@ -25,14 +27,17 @@ const reasons={
 export async function reviewSkipped(slot,{store,key,reader=readSatellite,historyReader=readVariant,marketReader=readCrossMarket,now=Date.now()}){
  const plan=await store.getActiveResearchPlan();
  const row=plan?.rows?.find(r=>r.slot===slot);
- if(plan?.status!=='completed'||!plan.partial||!row?.partialSkipped||row.preserveExisting||row.pricing!=='value'||
-   !supportsVenue(row.venue)||row.backdrop!=='Black'||!plan.additions?.includes(row.subscriptionId))
+ const weekly=row?.weekly||await store.isAutopilotEnabled?.();
+ if(plan?.status!=='completed'||!plan.partial||!row?.partialSkipped||row.pricing!=='value'||
+   !supportsVenue(row.venue)||row.backdrop!=='Black'||(!weekly&&(row.preserveExisting||!plan.additions?.includes(row.subscriptionId))))
   return 'Для проверки укажите пропущенный слот завершённого частичного плана. /applystatus — список.';
  const [profile,subs]=await Promise.all([reader('/user/me',{},key,'token'),reader('/user/subscriptions',{},key,'token')]);
  const balance=Number(profile?.data?.tonBalance);
  if(!subs?.ok||!Array.isArray(subs.data)||!profile?.ok||!Number.isFinite(balance))throw Error('ACCOUNT_READ_FAILED');
  const matches=subs.data.filter(s=>s._id===row.subscriptionId);
- if(matches.length!==1||!isPartialFree(matches[0])||!samePartialSlot(matches[0],row.replaces))return 'Настройки слота изменились. Сверьте /applystatus.';
+ if(matches.length!==1||!isPartialFree(matches[0])||
+    (weekly?!freeForAutomatic(matches,plan).includes(row.subscriptionId):!samePartialSlot(matches[0],row.replaces)))
+  return 'Настройки слота изменились. Сверьте /applystatus.';
  const {collection,model,backdrop,venue,ceiling:cap}=row;
  const history=await historyReader(collection,model,backdrop,key,{maxPages:36,excludeRetiredMarkets:true,valueHistory:true,now});
  if(!history?.ok||!history.complete)throw Error('EXACT_SALES_UNAVAILABLE');
@@ -42,9 +47,11 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
   lines.push(`По условиям нужны продажи за сутки и неделю — минимум ${row.limitMode?0:row.minDay||2} и ${row.minWeek}.`);
  }else{
   const fallback=row.limitMode&&row.fallbackAllowed===true;
-  const market=await marketReader(collection,key,undefined,undefined,backdrop,model,{captureListings:true,...(fallback?{retryMissing:true}:{})});
+  const market=await marketReader(collection,key,undefined,undefined,backdrop,model,{captureListings:true,...(fallback||weekly?{retryMissing:true,parallelBooks:true}:{})});
+  const rule=weekly?weeklyLimit(row,history,market,Date.now()):null;
+  if(rule?.error)return [...lines,'Не хватает свежих рыночных данных. Проверка без записи.'].join('\n');
   let detail;
-  const pick=(fallback?fallbackPick:row.limitMode?limitPick:valuePick)(row,history,market,{balance,now,marketNow:Date.now(),cap,venue,
+  const pick=(fallback?fallbackPick:row.limitMode?limitPick:valuePick)(row,history,market,{balance,now,marketNow:Date.now(),cap:Math.min(cap,rule?.cap??Infinity),venue,
     allowWatch:row.allowWatch===true,explain:reason=>{detail=reason;}});
   if(row.limitMode){
    const local=limitSales(row,history.valueSales,now).filter(s=>s.market===venue);
@@ -52,7 +59,11 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
   }
   if(pick.value?.missingMarket)lines.push(`Свежие предложения 3/4, нет ответа от ${pick.value.missingMarket}. Применён увеличенный запас.`);
   if(pick.value?.fallbackMode?.includes('lower'))lines.push(`Более низкая подтверждённая цена перепродажи — ${pick.value.exit.toFixed(2)} TON.`);
-  lines.push(pick.value?`По текущим рыночным данным подходит цена до ${pick.ceiling.toFixed(2)} TON.`:
+  const proof=rule&&evidenceSummary(rule,pick,now);
+  const full=subs.data.filter(s=>s.portalsAutobuy&&s.collectionName===collection).length>=3;
+  lines.push(full?'Уже включены три модели коллекции.':proof&&!proof.confirmed?
+   (proof.reason==='noEntry'?'Нет сопоставимых сделок в пределах лимита.':'Не подтверждён спрос после покупки по лимиту.'):
+   pick.value?`По текущим рыночным данным подходит цена до ${pick.ceiling.toFixed(2)} TON.`:
    reasons[detail??pick.reason]??'Данных для расчёта недостаточно.');
  }
  return [...lines,'Повторная проверка без изменения ставок.'].join('\n');

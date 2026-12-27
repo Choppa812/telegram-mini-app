@@ -72,10 +72,14 @@ export async function applyStatus({store,key,reader=readSatellite}){
  }
  const extra=response.data.filter(s=>!plannedIds.has(s._id));
  const policy=plan.reservePolicy;
+ const counts=new Map();
+ for(const s of enabledSlots)if(s.collectionName)counts.set(s.collectionName,(counts.get(s.collectionName)??0)+1);
+ const excess=[...counts].filter(([,n])=>n>3);
  const status={blocked:'остановлено',applying:'в процессе',completed:'завершено'}[plan.status]||'нет данных';
  return [plan.partial?`Применение частичного плана ${status}. Обработано новых ставок ${plan.index}/${plan.additions.length}. Сохранено прежних в плане — ${plan.retained}.`:
   `Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
   `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
+  ...(excess.length?['Свыше трёх моделей · '+excess.map(([name,n])=>name+' '+n).join(', ')]:[]),
   ...(policy?[`Запасных в плане — ${policy.terms.candidates.length}. Использовано — ${policy.used.length}.`,
    ...(policy.hold?[`Слот №${policy.hold.slot} требует сверки. Повторная запись заблокирована.`]:
     Date.now()>=policy.terms.expiresAt?['Срок автоматических замен истёк.'] :

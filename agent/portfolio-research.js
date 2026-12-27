@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {beginLearning,includeDue,observeQuote,completeLearning} from './learning.js';
 import {weeklyLimit,evidenceSummary} from './weekly-pricing.js';
 import {freeForAutomatic,publishAutomatic,autoSummary} from './automatic.js';
+import {recordDemand,demandText,inspectBackground} from './research-insights.js';
 import { readVariant } from './variants.js';
 import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { readSatellite } from './satellite.js';
@@ -112,6 +113,7 @@ async function finalizeResearch(run,store,key,accountReader){
   await completeLearning(run,store);
   if(run.automatic){
    run.screened=run.qualified.length;
+   recordDemand(run);
    run.qualified=run.qualified.filter(r=>r.weekly?.confirmed);
   }
   problem=await refreshResearchInventory(run,accountReader,key);
@@ -177,12 +179,33 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   if(retry){
    if(!previous?.fullCatalog||!['completed','insufficient'].includes(previous.status))return 'Сначала дождитесь завершения полного обхода.';
    if(previous.valuationVersion!==VALUE_VERSION||Date.now()-previous.startedAt>86400000)return 'Нужна новая подборка. Нажмите «Запустить анализ».';
-   const retryIndices=previous.coverage.flatMap((r,i)=>!r.complete&&r.error!=='PAGE_LIMIT_REACHED'?[i]:[]);
+   if(await store.isPaused?.())return 'Автонастройка на паузе.';
+   const preview=previous.automatic&&previous.previewOnly&&previous.weekly;
+   const retryIndices=previous.coverage.flatMap((r,i)=>!r.complete&&(preview||r.error!=='PAGE_LIMIT_REACHED')?[i]:[]);
    if(!retryIndices.length)return 'Коллекций с ошибкой чтения нет.';
    const run={...previous,id:randomUUID(),status:'discovering',retryIndices,retryCursor:0,discoveryIndex:retryIndices[0],revisedAt:Date.now()};delete run.finishedAt;
+   if(preview){
+    // Reuse only identities from the earlier screen. Re-read all quotes,
+    // never mutate a frozen forecast or treat a repaired preview as a plan.
+    const memo=await store.getLearning?.();
+    const ids=new Set((memo?.pending??[]).filter(p=>p.backdrop==='Black'&&p.at>=previous.startedAt&&p.at<=previous.finishedAt).map(identity));
+    for(const row of previous.qualified??[])ids.add(identity(row));
+    const pool=previous.candidates.filter(c=>!c.studyOnly&&ids.has(identity(c)));
+    if(pool.length!==previous.screened){
+     // Not all quotes belong to the current learning cohort. Fall back to
+     // the complete earlier shortlist so none silently disappear.
+     run.candidates=previous.candidates.filter(c=>!c.studyOnly);
+    }else run.candidates=pool;
+    run.catalogReadVersion=1;delete run.discoveryRetry;
+    run.repriced=run.candidates.length;run.index=0;run.previewOnly=true;
+    run.qualified=[];run.selected=[];run.reserves=[];run.rejected=[];run.progressAt=Date.now();
+    delete run.studyError;delete run.demandStats;delete run.screened;
+    await beginLearning(run,store);
+   }
    delete run.notifiedAt;delete run.reportPartsSent;delete run.partialPreview;
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index,discoveryIndex:run.discoveryIndex},{idempotencyKey:run.id+':retry:0',retentionSeconds:604800});
+   if(preview)return `Повторная проверка Black · коллекций ${retryIndices.length} · расчётов ${run.repriced}. Без записи.`;
    return researchText(run);
   }
   if(all){
@@ -194,7 +217,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    if(sameInventory&&hasReserves(previous)&&previous.valuationVersion===VALUATION_VERSION&&previous.previousKey&&
       Date.now()-previous.startedAt<86400000&&Date.now()-(previous.progressAt??previous.startedAt)<STALLED_AFTER_MS){
     await store.releaseCatalogLease(lease);
-    await enqueue('catalog-scan',{kind:'research',run:previous.id,index:previous.index,...(previous.status==='discovering'?{discoveryIndex:previous.discoveryIndex}:{})},{idempotencyKey:previous.id+':all-resume:'+previous.index+':'+previous.discoveryIndex+':'+Math.floor(Date.now()/60000),retentionSeconds:604800});
+    await enqueue('catalog-scan',{kind:'research',run:previous.id,index:previous.index,...(previous.status==='discovering'?discoveryCursor(previous):{})},{idempotencyKey:previous.id+':all-resume:'+previous.index+':'+previous.discoveryIndex+':'+Math.floor(Date.now()/60000),retentionSeconds:604800});
     return researchText(previous);
    }
    const balance=Number(profile.data.tonBalance);if(!Number.isFinite(balance)||balance<=0)throw Error('INVALID_BALANCE');
@@ -205,7 +228,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    const run={id:randomUUID(),scope:'Black',fullCatalog:true,valuationVersion:VALUATION_VERSION,limitSearch:true,
     status:'discovering',startedAt:Date.now(),progressAt:Date.now(),
     index:0,balance,slotTarget:subs.data.length,slots:subs.data,candidates,selected:[],qualified:[],rejected:[],
-    reserveTarget:RESERVE_TARGET,reserves:[],maxPerCollection:3,
+    reserveTarget:RESERVE_TARGET,reserves:[],maxPerCollection:3,catalogReadVersion:1,
     weekly:!!store.isAutopilotEnabled,automatic:!!await store.isAutopilotEnabled?.(),
     marketSnapshots:recentSnapshots([...ceilings,...(previous?.qualified??[])],Date.now()),
     approvedCaps:approvedCeilings(ceilings),previousKey:previousKey(approved),
@@ -303,6 +326,63 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
   return researchText(run);
  }finally{await store.releaseCatalogLease(lease);}
 }
+function discoveryCursor(run){
+ return {discoveryIndex:run.discoveryIndex,...(run.discoveryRetry?{discoveryAttempt:run.discoveryRetry.attempt}:{})};
+}
+
+function queueDiscovery(run,enqueue){
+ const retry=run.discoveryRetry;
+ return enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index,...discoveryCursor(run)},
+  {idempotencyKey:run.id+':discover:'+run.discoveryIndex+(retry?':attempt:'+retry.attempt:''),
+   ...(retry?{delaySeconds:retry.attempt===1?10:30}:{}),retentionSeconds:604800});
+}
+
+// A retry is a new bounded queue delivery for just this index. Do not feed
+// partial pages to either the candidate list or the peer-price baseline.
+async function readCatalogIndex(run,key,scan){
+ const index=run.discoveryIndex;
+ const options={offset:index,limit:1,maxPages:60,backdrop:'Black',historyOnly:true,
+  ...(run.limitSearch?{limitDiscovery:true}:{})};
+ if(!run.fullCatalog||run.catalogReadVersion!==1)return scan(key,options);
+ const retry=run.discoveryRetry;
+ const prior=run.retryIndices?run.coverage[index]:null;
+ const attempt=retry?.attempt??0;
+ const known=retry?.collection??(prior?.missingName?null:prior?.collection);
+ const expected=run.discoveryTotal??retry?.total??(prior?run.coverage.length:null);
+ options.maxPages=retry?.maxPages??(prior?.error==='PAGE_LIMIT_REACHED'?100:60);
+ // Leave headroom for the inner per-request retry, checkpoint and enqueue.
+ const deadline=AbortSignal.timeout(190000);
+ options.fetcher=(url,init)=>fetch(url,{...init,signal:AbortSignal.any([deadline,init.signal])});
+ let result,error;
+ try{result=await scan(key,options);}
+ catch(e){
+  if(e.message==='API_KEY_MISSING'||e.message==='INVALID_SCAN_RANGE')throw e;
+  error=/^(READ_HTTP_\d{3}|INVALID_CATALOG)$/.test(e.message)?e.message:'READ_FAILED';
+ }
+ const row=result?.collections?.length===1?result.collections[0]:null;
+ const size=Number.isSafeInteger(result?.catalogTotal)&&result.catalogTotal>index?result.catalogTotal:null;
+ const total=expected??size;
+ if(deadline.aborted)error='READ_TIMEOUT';
+ if(!error){
+  if(!size||!row?.collection||typeof row.collection!=='string')error='INVALID_CATALOG';
+  else if(size!==total||known&&known!==row.collection||
+    run.coverage.some((r,i)=>i!==index&&r.collection===row.collection))error='CATALOG_CHANGED';
+  else if(row.complete!==true)error=/^(READ_HTTP_\d{3}|INVALID_ATTRIBUTES|INVALID_HISTORY|UNSORTED_HISTORY|MISSING_SALE_ID|PAGE_LIMIT_REACHED|READ_FAILED)$/.test(row.error)?row.error:'READ_FAILED';
+ }
+ const collection=known??(error==='CATALOG_CHANGED'||error==='INVALID_CATALOG'?null:row?.collection);
+ if(error&&attempt<2&&!['READ_HTTP_401','READ_HTTP_403'].includes(error)){
+  run.discoveryRetry={attempt:attempt+1,collection,total,error,
+   maxPages:error==='PAGE_LIMIT_REACHED'?Math.min(options.maxPages+40,140):options.maxPages};
+  return null;
+ }
+ delete run.discoveryRetry;
+ if(!error)return {...result,readAttempts:attempt+1};
+ // No collection list was obtained at all if total is null. Keep the error
+ // visible and fail closed, never fabricate a completed single-item catalog.
+ return {startedAt:result?.startedAt??new Date().toISOString(),catalogTotal:total,readAttempts:attempt+1,
+  collections:[{collection:collection||'№'+(index+1),missingName:!collection,complete:false,error,combinations:[]}]};
+}
+
 export async function processResearchStep(message,{store,key,send,enqueue,variantReader=readVariant,marketReader=readCrossMarket,scan=scanCatalog,wait=sleep,supplyReader=readModelSupply,accountReader=readSatellite}){
  const lease=await researchLease(store,wait,10);
  try{
@@ -313,9 +393,15 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    return;
   }
   if(run.status==='discovering'){
-   if(message.discoveryIndex===run.discoveryIndex){
-    const result=await scan(key,{offset:run.discoveryIndex,limit:1,maxPages:60,backdrop:'Black',historyOnly:true,
-     ...(run.limitSearch?{limitDiscovery:true}:{})});
+   if(message.discoveryIndex===run.discoveryIndex&&(message.discoveryAttempt??0)===(run.discoveryRetry?.attempt??0)){
+    const result=await readCatalogIndex(run,key,scan);
+    if(!result){
+     run.progressAt=Date.now();
+     await store.saveResearchRun(run);
+     await store.releaseCatalogLease(lease);
+     await queueDiscovery(run,enqueue);
+     return run.status;
+    }
     if(run.valuationVersion===VALUE_VERSION)for(const row of result.collections){
      const peers=row.complete?(row.combinations||[]).filter(c=>c.backdrop==='Black'&&c.distinctWeek>=3&&c.distinctMedian>0):[];
      (run.peers??={})[row.collection]=peers.map(c=>[c.model,c.distinctMedian]);
@@ -347,6 +433,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
     run.discoveryIndex++;run.discoveryTotal=result.catalogTotal;
     if(run.fullCatalog){
      const coverage=result.collections.map(r=>({collection:r.collection,complete:r.complete,error:r.error,observedSales:r.observedSales,date:result.startedAt,
+      ...(result.readAttempts?{attempts:result.readAttempts}:{}),...(r.missingName?{missingName:true}:{}),
       ...(run.limitSearch?{traded:(r.combinations??[]).filter(c=>c.backdrop==='Black').length}:{})}));
      if(run.retryIndices){
       run.coverage[scannedIndex]=coverage[0];run.retryCursor++;
@@ -366,11 +453,11 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
     if(run.scheduledDay&&['completed','insufficient'].includes(run.status))await sendScheduledResearch(run,store,send,{enqueue,key,accountReader});
    }
    await store.releaseCatalogLease(lease);
-   if(run.status==='discovering')await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index,discoveryIndex:run.discoveryIndex},{idempotencyKey:run.id+':discover:'+run.discoveryIndex,retentionSeconds:604800});
+   if(run.status==='discovering')await queueDiscovery(run,enqueue);
    else if(run.status==='running')await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index},{idempotencyKey:run.id+':'+run.index,retentionSeconds:604800});
    return run.status;
   }
-  if(run.index===message.index){
+  if(run.index===message.index&&!(run.catalogReadVersion===1&&message.discoveryIndex!==undefined)){
    const candidate=run.candidates[run.index];
    if(!candidate)throw Error('EMPTY_RESEARCH');
    const {collection,model,backdrop}=candidate;
@@ -483,7 +570,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
   }
   if(run.status==='discovering'){
    await store.releaseCatalogLease(lease);
-   await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index,discoveryIndex:run.discoveryIndex},{idempotencyKey:run.id+':discover:'+run.discoveryIndex,retentionSeconds:604800});
+   await queueDiscovery(run,enqueue);
   }else if(run.status==='running'){
    // Release before publishing: fast delivery can otherwise collide with our
    // own lease and impose a full queue retry interval on the following step.
@@ -498,13 +585,16 @@ async function sendScheduledResearch(run,store,send,deps){
  if(run.automatic){
   if(run.previewOnly){
    const p=run.partialPreview;
-   const head=`Проверка Black · ${run.coverage.filter(c=>c.complete).length}/${run.discoveryTotal} коллекций`;
+   const head=`${run.retryIndices?'Досбор':'Проверка'} Black · ${run.coverage.filter(c=>c.complete).length}/${run.discoveryTotal??'?'} коллекций`;
    const body=p?.error||`Спрос подтверждён · ${run.qualified.length} из ${run.screened} расчётов\nДля свободных слотов · ${p?.additions?.length??0} · резерв ${p?.reserves?.length??0}/10`;
    const top=p?.additions?.slice(0,3).map(a=>{
     const r=run.selected.find(r=>r.collection===a.collection&&r.model===a.model);
     return `${a.collection} / ${a.model} · ${a.ceiling.toFixed(2)} → ~${r.value.exit.toFixed(2)} TON`;
    })??[];
-   await send([head,body,...top,'Без записи. Автоподбор по расписанию.'].join('\n'));
+   const missing=run.coverage.filter(c=>!c.complete);
+   const gaps=missing.length?'Нет полной истории · '+missing.slice(0,3).map(c=>c.collection).join(', '):null;
+   await inspectBackground(store,run);
+   await send([head,gaps,body,demandText(run),...top,'Без записи. Автоподбор по расписанию.'].filter(Boolean).join('\n'));
   }else{
    const reason=await publishAutomatic(run,{store,...deps});
    if(reason&&!await store.isPaused())await send(autoSummary(run,reason));

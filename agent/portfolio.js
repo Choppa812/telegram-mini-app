@@ -4,6 +4,7 @@ import { LISTING_MARKETS, readCrossMarket,deniedBook,isTransientBookError } from
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
 import {weeklyLimit,provenDemand} from './weekly-pricing.js';
+import {BUY_MARKETS,marketName} from './opportunities.js';
 import {valuePick,matchesVenue,supportsVenue,venueFlags,buySwitches,sameBuySwitches,knownBuySwitches} from './value-policy.js';
 import {limitPick} from './limit-value.js';
 import {fallbackPick} from './fallback-pricing.js';
@@ -49,6 +50,22 @@ const partialNotes={
   PARTIAL_INACTIVE:'ставка выключена, повторное включение пропущено',
   PARTIAL_SLOT_CHANGED:'настройки отличаются от подтверждённых, слот не тронут',
 };
+
+// An existing order can have credible resale demand even though its old
+// ceiling has never been reached. This evidence may only reduce exposure.
+function exitSupported(rule,value,now){
+  if(!rule?.sales||!value||value.paperOnly||!(value.exit>0))return false;
+  const exits=rule.sales.filter(s=>s.market===value.market&&s.price>=value.exit&&s.price<=value.exit*1.15);
+  return exits.length>=2&&exits.at(-1).time-exits[0].time>=18*3600000&&now-exits.at(-1).time<=72*3600000;
+}
+
+function requireWeeklyHistory(history){
+  if(![7,14,30].includes(history.historyDays)||!Array.isArray(history.valueSales)||
+     ![history.day,history.week].every(s=>Number.isSafeInteger(s?.count)&&s.count>=0&&
+       (!s.count||Number.isFinite(s.q1)&&s.q1>0))||
+     history.day.count>history.week.count||history.week.count>history.valueSales.length)
+    throw Error('EXACT_SALES_UNAVAILABLE');
+}
 
 // A partial approval authorizes filling an identified, inactive slot only.
 // Later daily runs can adjust that position only while its last verified
@@ -108,6 +125,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if((useValue&&!supportsVenue(plan.venue))||(!useValue&&plan.venue))throw Error('INVALID_VALUE_TARGET');
   if(plan.partialSkipped===true)return {slot:slotNumber,changed:false,reason:'PARTIAL_SKIPPED'};
   const activatePartial=plan.partial===true&&allowManualActivation===true&&allowApprovedReplacement===true&&!plan.preserveExisting;
+  const reviewLegacy=plan.reviewLegacy===true&&plan.weekly===true&&plan.partial===true&&!activatePartial;
+  if(plan.reviewLegacy&&!reviewLegacy)throw Error('INVALID_VALUE_TARGET');
   if(activatePartial&&!useValue)throw Error('INVALID_VALUE_TARGET');
   if(plan.partial===true&&(allowManualActivation||allowApprovedReplacement)&&!activatePartial)
     return {slot:slotNumber,changed:false,reason:plan.preserveExisting?'PRESERVED_EXISTING':'AWAITING_MANUAL_ACTIVATION'};
@@ -137,8 +156,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const now=Date.now();
   let history;
   try{
-    history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:useValue?36:100,
-      excludeRetiredMarkets:true,...(useValue?{valueHistory:true,now}:{})});
+    history=await variantReader(plan.collection,plan.model,backdrop,key,{fetcher,pause,maxPages:useValue||reviewLegacy?36:100,
+      excludeRetiredMarkets:true,...(useValue||reviewLegacy?{valueHistory:true,now}:{})});
   }catch(error){
     if(['TimeoutError','AbortError'].includes(error?.name)||error?.message==='fetch failed')throw Error('TEMPORARY_MARKET_UNAVAILABLE');
     throw error;
@@ -146,13 +165,16 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if([401,403].includes(history?.status))throw Error('MARKET_ACCESS_DENIED');
   if(isTransientBookError('HTTP_'+history?.status))throw Error('TEMPORARY_MARKET_UNAVAILABLE');
   if(!history?.ok||!history.complete)throw new Error('EXACT_SALES_UNAVAILABLE');
+  if(plan.trimExcess||reviewLegacy)requireWeeklyHistory(history);
   let weak=history.week.count<plan.minWeek||history.day.count<(limitMode?0:plan.minDay||2)||!Number.isFinite(history.week.q1)||
      (plan.pricing==='competitive'&&!Number.isFinite(history.day.q1));
   const excess=plan.trimExcess&&plan.partial&&!activatePartial&&slotsResponse.data.filter(s=>s.portalsAutobuy&&s.collectionName===plan.collection).length>3;
   if(excess)weak=true;
   let market,valued,detail;
   const pricingInfo={};
-  if(useValue&&!weak){
+  let reviewCap=Infinity;
+  if((useValue||reviewLegacy)&&!weak){
+    if(reviewLegacy&&profileResponse.data.tonBalance==null)throw Error('INVALID_BALANCE');
     const balance=Number(profileResponse.data.tonBalance);
     if(!Number.isFinite(balance)||balance<0)throw Error('INVALID_BALANCE');
     if(!balance)return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
@@ -160,21 +182,44 @@ export async function applyPortfolioSlot(slotNumber, key, {
     if(deniedBook(market))throw Error('MARKET_ACCESS_DENIED');
     const rule=plan.weekly?weeklyLimit(plan,history,market,Date.now()):null;
     if(rule?.error&&rule.error!=='INSUFFICIENT_UNIQUE_SALES')throw Error(rule.error);
-    const pick=fallback?fallbackPick:limitMode?limitPick:valuePick;
-    valued=pick(plan,history,market,{balance,now,marketNow:Date.now(),cap:Math.min(plan.ceiling,rule?.cap??Infinity),venue:plan.venue,
-      allowWatch:plan.allowWatch===true,explain:reason=>{detail=reason;}});
-    if(rule?.error)valued={reason:rule.error};
-    if(plan.automatic&&(!rule||!provenDemand(rule,valued.value,valued.ceiling,now))&&valued.value)
-      valued={reason:'NO_REPEATED_FOLLOW_THROUGH'};
-    if(rule&&valued.value)Object.assign(pricingInfo,{expectedExit:valued.value.exit,discount:rule.discount,net:valued.value.net});
-    if(valued.snapshot&&valued.value?.coverage===4)pricingInfo.fallbackSnapshot=valued.snapshot;
-    if(valued.value?.fallbackMode)pricingInfo.fallbackMode=valued.value.fallbackMode;
-    if(valued.value?.missingMarket)pricingInfo.missingMarket=valued.value.missingMarket;
-    if(['TEMPORARY_MARKET_UNAVAILABLE','MARKET_ACCESS_DENIED'].includes(valued.reason))throw Error(valued.reason);
-    if(!valued.value&&market?.rows?.some(r=>isTransientBookError(r?.error)))throw Error('TEMPORARY_MARKET_UNAVAILABLE');
-    if(!valued.value&&detail==='UNKNOWN_ROUTE_COSTS')throw Error('EXACT_MARKET_UNAVAILABLE');
-    if(!valued.value&&!['INSUFFICIENT_UNIQUE_SALES','NO_VERIFIED_VENUE','NO_SUPPORTED_VENUE','NO_REPEATED_FOLLOW_THROUGH'].includes(valued.reason)){
-      throw Error(valued.reason==='EXACT_MARKET_UNAVAILABLE'?valued.reason:'EXACT_SALES_UNAVAILABLE');
+    if(reviewLegacy&&rule?.error)throw Error('EXACT_SALES_UNAVAILABLE');
+    const cap=Math.min(plan.ceiling,rule?.cap??Infinity);
+    if(reviewLegacy&&!useValue){
+      // Old broad subscriptions have one shared price. Do not select a new
+      // venue or infer that the best observed exit applies on all of them.
+      const venues=Object.keys(BUY_MARKETS).filter(v=>plan.partialFlags[BUY_MARKETS[v]]);
+      if(!venues.length)throw Error('EXACT_MARKET_UNAVAILABLE');
+      const picks=venues.map(venue=>valuePick(plan,history,market,{balance,now,cap,venue,allowWatch:true}));
+      if(picks.some(p=>!exitSupported(rule,p.value,now)))throw Error('EXACT_MARKET_UNAVAILABLE');
+      reviewCap=Math.min(plan.partialPrice,cap,...picks.map(p=>p.ceiling));
+      pricingInfo.expectedExit=Math.min(...picks.map(p=>p.value.exit));
+      pricingInfo.discount=rule.discount;
+    }else{
+      if(reviewLegacy&&!market.rows.some(b=>marketName(b.market)===plan.venue&&b.floor>0))
+        throw Error('EXACT_MARKET_UNAVAILABLE');
+      const pick=fallback?fallbackPick:limitMode?limitPick:valuePick;
+      valued=pick(plan,history,market,{balance,now,marketNow:Date.now(),cap,venue:plan.venue,
+        allowWatch:plan.allowWatch===true||reviewLegacy,explain:reason=>{detail=reason;}});
+      if(rule?.error)valued={reason:rule.error};
+      if(reviewLegacy&&!valued.value&&['DEPTH','LOW_CAP'].includes(detail))
+        throw Error('EXACT_MARKET_UNAVAILABLE');
+      if(valued.value&&(plan.automatic||reviewLegacy)&&
+         (!provenDemand(rule,valued.value,valued.ceiling,now)||valued.value.watch&&!plan.allowWatch)){
+        if(reviewLegacy&&exitSupported(rule,valued.value,now)){
+          reviewCap=Math.min(plan.partialPrice,cap,valued.ceiling);
+          pricingInfo.net=valued.value.net+(valued.ceiling-reviewCap)*(1+valued.value.buyFee);
+        }else valued={reason:'NO_REPEATED_FOLLOW_THROUGH'};
+      }
+      if(rule&&valued.value)Object.assign(pricingInfo,{expectedExit:valued.value.exit,discount:rule.discount,net:pricingInfo.net??valued.value.net});
+      if(valued.snapshot&&valued.value?.coverage===4)pricingInfo.fallbackSnapshot=valued.snapshot;
+      if(valued.value?.fallbackMode)pricingInfo.fallbackMode=valued.value.fallbackMode;
+      if(valued.value?.missingMarket)pricingInfo.missingMarket=valued.value.missingMarket;
+      if(['TEMPORARY_MARKET_UNAVAILABLE','MARKET_ACCESS_DENIED'].includes(valued.reason))throw Error(valued.reason);
+      if(!valued.value&&market?.rows?.some(r=>isTransientBookError(r?.error)))throw Error('TEMPORARY_MARKET_UNAVAILABLE');
+      if(!valued.value&&detail==='UNKNOWN_ROUTE_COSTS')throw Error('EXACT_MARKET_UNAVAILABLE');
+      if(!valued.value&&!['INSUFFICIENT_UNIQUE_SALES','NO_VERIFIED_VENUE','NO_SUPPORTED_VENUE','NO_REPEATED_FOLLOW_THROUGH'].includes(valued.reason)){
+        throw Error(valued.reason==='EXACT_MARKET_UNAVAILABLE'?valued.reason:'EXACT_SALES_UNAVAILABLE');
+      }
     }
   }
   if(weak||useValue&&!valued.value){
@@ -213,9 +258,9 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const floors=market.rows.map(row=>Number(row.floor)).filter(value=>Number.isFinite(value)&&value>0);
   if(!floors.length)throw new Error('EXACT_MARKET_EMPTY');
   const floor=useValue?market.rows.find(r=>r.market===(plan.venue==='telegram'?'tg':plan.venue))?.floor:Math.min(...floors);
-  const price=useValue?valued.ceiling:plan.pricing==='competitive'
+  const price=Math.min(reviewCap,useValue?valued.ceiling:plan.pricing==='competitive'
     ? competitivePrice({ceiling:plan.ceiling,day:history.day.q1,week:history.week.q1,floor})
-    : roundDown(Math.min(plan.ceiling,(history.week.q1*.92-3)/1.03,floor-2));
+    : roundDown(Math.min(plan.ceiling,(history.week.q1*.92-3)/1.03,floor-2)));
   if(!Number.isFinite(price)||price<=0)throw new Error('INVALID_PRICE');
   const [latestSlots,latestProfile]=await Promise.all([
     readSatellite('/user/subscriptions',{},key,'token',fetcher),

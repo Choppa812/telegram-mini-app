@@ -41,20 +41,26 @@ export function weeklyLimit(row,history,market,now){
 
 // Require a reachable entry AND independent evidence that buyers subsequently
 // paid the target. "Watch" cannot by itself authorize an order.
-export function provenDemand(rule,value,price,now){
+function demandResult(rule,value,price,now){
  if(!rule||rule.error||!positive(price)||price>rule.cap||!supportsVenue(value?.market)||
     !positive(value.exit)||value.paperOnly||!(value.net>=1.5-1e-8)||
     ![value.transfer,value.buyFee,value.sellFee,value.delayHours].every(v=>Number.isFinite(v)&&v>=0)||
-    value.delayHours>=72||value.exit*(1-value.sellFee)-value.transfer-price*(1+Math.max(.03,value.buyFee))+1e-8<Math.max(1.5,value.minMargin??0))return false;
+    value.delayHours>=72||value.exit*(1-value.sellFee)-value.transfer-price*(1+Math.max(.03,value.buyFee))+1e-8<Math.max(1.5,value.minMargin??0))return 'invalid';
  const local=rule.sales.filter(s=>s.market===value.market);
  const entries=local.filter(s=>s.price<=price&&s.price>=.5*rule.median);
  const exits=local.filter(s=>s.price>=value.exit&&s.price<=value.exit*1.15);
- if(exits.length<2||exits.at(-1).time-exits[0].time<18*HOUR||now-exits.at(-1).time>72*HOUR)return false;
- return entries.some(e=>exits.some(x=>x.time>e.time&&x.time-e.time>=value.delayHours*HOUR&&x.time-e.time<=72*HOUR));
+ if(!entries.length)return 'noEntry';
+ if(exits.length<2||exits.at(-1).time-exits[0].time<18*HOUR||now-exits.at(-1).time>72*HOUR)return 'poorExit';
+ return entries.some(e=>exits.some(x=>x.time>e.time&&x.time-e.time>=value.delayHours*HOUR&&x.time-e.time<=72*HOUR))?'confirmed':'noPair';
+}
+
+export function provenDemand(rule,value,price,now){
+ return demandResult(rule,value,price,now)==='confirmed';
 }
 
 export function evidenceSummary(rule,pick,now){
  if(!pick?.value||rule?.error)return null;
  const {discount,floor,median,cap}=rule;
- return {discount,floor,median,cap,confirmed:provenDemand(rule,pick.value,pick.ceiling,now)};
+ const reason=demandResult(rule,pick.value,pick.ceiling,now);
+ return {discount,floor,median,cap,confirmed:reason==='confirmed',reason};
 }

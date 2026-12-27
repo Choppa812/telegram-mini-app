@@ -113,12 +113,12 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   await store.releaseCatalogLease(lease);
  }
 }
-export async function processResearchApply(message,{store,key,send,enqueue,apply=applyPortfolioSlot,accountReader=readSatellite}){
+export async function processResearchApply(message,{store,key,send,enqueue,apply=applyPortfolioSlot,accountReader=readSatellite,clock=Date.now}){
  const lease=await store.acquireCatalogLease();if(!lease)throw Error('BUSY');
  try{
   const plan=await store.getActiveResearchPlan();if(!plan||plan.id!==message.run)return;
   if(await store.isPaused())return;
-  if(plan.status==='completed')return scheduleReserve(plan,enqueue);
+  if(plan.status==='completed')return scheduleReserve(plan,enqueue,clock());
   if(plan.status!=='applying')return;
   const stopped=async()=>await store.isPaused()||plan.automatic&&
    (plan.authority!=='weekly-v1'||!await store.isAutopilotEnabled());
@@ -140,7 +140,7 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
     if(await stopped())throw Error('AUTOMATION_PAUSED');
     if(plan.automatic&&(!Number.isFinite(price)||!sameInventory(plan,slots)||
       slots.filter(s=>s.portalsAutobuy&&s.collectionName===row.collection).length>=3))throw Error('SLOT_CHANGED');
-    if(plan.reservePolicy&&(Date.now()>=plan.reservePolicy.terms.expiresAt||slots&&!sameInventory(plan,slots)))throw Error('SLOT_CHANGED');
+    if(plan.reservePolicy&&(clock()>=plan.reservePolicy.terms.expiresAt||slots&&!sameInventory(plan,slots)))throw Error('SLOT_CHANGED');
     if(plan.partial&&price!==undefined){
      if(!Number.isFinite(price)||price<=0||price>row.ceiling)throw Error('INVALID_PRICE');
      plan.inFlightPrice=price;
@@ -177,13 +177,13 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
      if(result.fallbackSnapshot)row.fallbackSnapshot=result.fallbackSnapshot;
     }else{
      row.partialSkipped=true;
-     if(plan.reservePolicy&&!crossed&&!result.changed)deferOrder(plan,row,result.reason,Date.now());
+     if(plan.reservePolicy&&!crossed&&!result.changed)deferOrder(plan,row,result.reason,clock());
     }
    }
    plan.results.push(result);plan.index++;plan.status=plan.index===target?'completed':'applying';
    await store.saveActiveResearchPlan(plan);
    if(plan.status==='completed'){
-    await scheduleReserve(plan,enqueue);
+    await scheduleReserve(plan,enqueue,clock());
     const verified=await accountReader('/user/subscriptions',{},key,'token');
     const active=verified.ok&&Array.isArray(verified.data)?plan.rows.filter(r=>verified.data.some(s=>s._id===r.subscriptionId&&matchesPlan(s,r))).length:null;
     if(plan.automatic){

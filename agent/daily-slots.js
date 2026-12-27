@@ -2,8 +2,21 @@ import {applyPortfolio, BASE_PORTFOLIO, loadPortfolio} from './portfolio.js';
 import {dailyReport} from './control.js';
 import {createHash} from 'node:crypto';
 import {deferOrder,scheduleReserve} from './reserve-apply.js';
+import {buySwitches,matchesVenue,knownBuySwitches} from './value-policy.js';
 
 const dayOf = date => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
+
+// A scheduled review does not change the stored authorization. In particular,
+// a missing historical venue is never permission to enable another market.
+function dailyPolicy(row,auto){
+  if(row.partial!==true||row.partialSkipped||row.backdrop!=='Black'||!row.subscriptionId||
+     !row.collection||!row.model||!Number.isFinite(row.partialPrice)||!Number.isFinite(row.ceiling)||
+     !(row.partialPrice>0)||!(row.partialPrice<=row.ceiling)||
+     !knownBuySwitches(row.partialFlags)||!buySwitches.every(flag=>typeof row.partialFlags[flag]==='boolean')||
+     !buySwitches.some(flag=>row.partialFlags[flag])||
+     (row.pricing==='value'?!matchesVenue(row.partialFlags,row.venue):!!row.venue||row.automatic))return null;
+  return {...row,weekly:true,automatic:true,trimExcess:auto,reviewLegacy:!row.automatic};
+}
 
 // An unfinished addition must never be treated as an approved live row.
 // The daily guard will independently check ID, last price and filters.
@@ -41,23 +54,23 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         const auto=!!await store.isAutopilotEnabled?.();
         // Make room only by retiring orders still under our control. Rows
         // with manual edits, unverified fills or missing IDs are never touched.
-        const managed=auto&&row.partial&&row.pricing==='value'&&row.venue&&!row.partialSkipped;
-        const policy=managed?{...row,weekly:true,trimExcess:true}:row;
+        const policy=auto||row.partial&&store.isAutopilotEnabled?dailyPolicy(row,auto):row;
         const uncertain=Boolean(state.pendingWrite);
         let step;
         if(uncertain)step={checked:1,changed:0,skipped:1,details:[`#${row.slot} — предыдущая запись не подтверждена. Проверьте /positions.`]};
+        else if(!policy)step={checked:1,changed:0,skipped:1,details:[`#${row.slot} — нет подтверждённой активной ставки, без изменений.`]};
         else {
           const deadline=AbortSignal.timeout(140000);
           const fetcher=(url,options={})=>fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,deadline]):deadline});
           try {
             step=await apply(key,{portfolio:[policy],fetcher,continueOnMarketError:true,beforeWrite:async()=>{
               deadline.throwIfAborted();
-              if(managed&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
+              if(auto&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
               await beforeWrite();
               state.pendingWrite=true;
               await store.saveDailySlots(day,state);
               await beforeWrite();
-              if(managed&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
+              if(auto&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
             }});
           } catch(error) {
             if(!deadline.aborted||state.pendingWrite)throw error;

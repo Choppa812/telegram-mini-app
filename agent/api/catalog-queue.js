@@ -33,7 +33,11 @@ export default queue.handleNodeCallback(async message=>{
  if(message.kind==='research'){
   const status=await processResearchStep(message,deps);
   if(['completed','insufficient'].includes(status)){
-   await startPaper({...deps,source:'research'}).catch(()=>console.warn('Paper comparison deferred after research'));
+   // A narrow repair is not another full scan.
+   try{
+    const completed=await deps.store.getResearchRun();
+    if(completed?.id===message.run&&!completed.retryIndices)await startPaper({...deps,source:'research'});
+   }catch{console.warn('Paper comparison deferred after research');}
   }
   return;
  }

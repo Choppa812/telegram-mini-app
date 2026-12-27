@@ -1,4 +1,5 @@
 import { readSatellite } from './satellite.js';
+import { inspectBackground } from './research-insights.js';
 import { readPositions } from './planning.js';
 import { assignResearchSlots } from './research-apply.js';
 import { blockedNotice } from './apply-status.js';
@@ -39,6 +40,7 @@ export async function dashboard({store,key,reader=readPositions}) {
   reader(key).catch(()=>null),store.isPaused(),store.getReport(),store.getLastSuccessfulReport(),
   store.getResearchRun(),store.getActiveResearchPlan(),store.isAutopilotEnabled?.(),
  ]);
+ if(!paused)await inspectBackground(store,run);
  const successful = report?.status==='completed' ? report : lastSuccess;
  const mode=auto===true?'Авто по расписанию · /manual для согласования':'Новые ставки по согласованию';
  const live=positions?.ok&&Array.isArray(positions.rows);

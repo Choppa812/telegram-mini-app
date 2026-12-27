@@ -115,6 +115,6 @@ export async function publishAutomatic(run,{store,key,enqueue,accountReader=read
 export function autoSummary(run,result){
  const active=run.slots.filter(s=>s.portalsAutobuy===true).length;
  return [`Black · ${time(run.finishedAt)} МСК`,
-  `Слоты ${active}/${run.slotTarget} · коллекции ${run.coverage.filter(c=>c.complete).length}/${run.discoveryTotal}`,
+  `Слоты ${active}/${run.slotTarget} · коллекции ${run.coverage.filter(c=>c.complete).length}/${run.discoveryTotal??'?'}`,
   result].join('\n');
 }
