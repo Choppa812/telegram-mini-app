@@ -206,12 +206,15 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     status:'discovering',startedAt:Date.now(),progressAt:Date.now(),
     index:0,balance,slotTarget:subs.data.length,slots:subs.data,candidates,selected:[],qualified:[],rejected:[],
     reserveTarget:RESERVE_TARGET,reserves:[],maxPerCollection:3,
-    weekly:!!store.isAutopilotEnabled,automatic:!!scheduledDay&&!!await store.isAutopilotEnabled?.(),
+    weekly:!!store.isAutopilotEnabled,automatic:!!await store.isAutopilotEnabled?.(),
     marketSnapshots:recentSnapshots([...ceilings,...(previous?.qualified??[])],Date.now()),
     approvedCaps:approvedCeilings(ceilings),previousKey:previousKey(approved),
     coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,peers:{},supply:{},
     scheduledDay:scheduledDay||(sameInventory?previous.scheduledDay:undefined)};
-   if(run.automatic)run.autoFree=freeForAutomatic(run.slots,approved);
+   if(run.automatic){
+    run.previewOnly=!scheduledDay;
+    run.autoFree=freeForAutomatic(run.slots,approved);
+   }
    await beginLearning(run,store);
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research',run:run.id,index:0,...(run.status==='discovering'?{discoveryIndex:run.discoveryIndex}:{})},{idempotencyKey:run.id+':all:0',retentionSeconds:604800});
@@ -493,8 +496,19 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
 async function sendScheduledResearch(run,store,send,deps){
  if(!send||run.notifiedAt||await store.isPaused?.())return;
  if(run.automatic){
-  const reason=await publishAutomatic(run,{store,...deps});
-  if(reason&&!await store.isPaused())await send(autoSummary(run,reason));
+  if(run.previewOnly){
+   const p=run.partialPreview;
+   const head=`Проверка Black · ${run.coverage.filter(c=>c.complete).length}/${run.discoveryTotal} коллекций`;
+   const body=p?.error||`Спрос подтверждён · ${run.qualified.length} из ${run.screened} расчётов\nДля свободных слотов · ${p?.additions?.length??0} · резерв ${p?.reserves?.length??0}/10`;
+   const top=p?.additions?.slice(0,3).map(a=>{
+    const r=run.selected.find(r=>r.collection===a.collection&&r.model===a.model);
+    return `${a.collection} / ${a.model} · ${a.ceiling.toFixed(2)} → ~${r.value.exit.toFixed(2)} TON`;
+   })??[];
+   await send([head,body,...top,'Без записи. Автоподбор по расписанию.'].join('\n'));
+  }else{
+   const reason=await publishAutomatic(run,{store,...deps});
+   if(reason&&!await store.isPaused())await send(autoSummary(run,reason));
+  }
   run.notifiedAt=Date.now();
   await store.saveResearchRun(run);
   return;
@@ -561,7 +575,7 @@ export function researchText(run,{offerConfirmation=true}={}){
   if(!finished(run))return [title,
    run.status==='discovering'?`Сбор продаж · ${count}/${run.discoveryTotal??'…'} коллекций`:
     `Сверка предложений · ${run.index}/${run.candidates.length}`,
-   'Итог пришлю после проверки.'].join('\n');
+   run.previewOnly?'Проверка без изменения ставок. Итог пришлю по завершении.':'Итог пришлю после проверки.'].join('\n');
   const stats=`История за неделю · ${full}/${run.discoveryTotal} коллекций · ${run.index} проверок`;
   const body=run.partialPreview?.error||(!isPartialResearch(run)?'Подходящих новых ставок нет.':
    offerConfirmation?confirmationText(run):selectionSummary(run));

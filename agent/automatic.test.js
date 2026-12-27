@@ -73,7 +73,7 @@ test('learning uses future events only, distinct instances and complete windows,
  assert.ok(feedbackFor(samples[0],samples,[],at+5*DAY).score>0);
  assert.ok(feedbackFor(samples[0],samples.map(r=>({...r,result:'slow'})),[],at+5*DAY).score<0);
 });
-async function fixture(){
+async function fixture(manual=false){
  const at=Date.now(),day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow'}).format(at);
  let run=null,plan={id:'old',status:'completed',rows:[]},memo=null;
  const live=[{_id:'a'.repeat(24),portalsAutobuy:false,portalsAutobuyQuantity:0,...venueFlags(null)}];
@@ -100,10 +100,18 @@ async function fixture(){
    combinations:[{...target,week:h.week,day:h.day,distinctWeek:9,limitEvidence:limitEvidence(target,h.valueSales,at)}]}]}),
   variantReader:async()=>clone(h),marketReader:async()=>market(Date.now()),supplyReader:async()=>({})};
  deps.apply=(slot,key,options)=>applyPortfolioSlot(slot,key,{...options,fetcher,marketReader:deps.marketReader,variantReader:deps.variantReader,pause:noop});
- await startResearch({...deps,all:true,scheduledDay:day});
+ await startResearch({...deps,all:true,scheduledDay:manual?undefined:day});
  while(queue[0]?.kind==='research')await processResearchStep(queue.shift(),deps);
  return {get plan(){return plan;},get run(){return run;},queue,deps,writes,sent,live,switcher,account};
 }
+test('manual scan in auto mode evaluates the same policy with no publishing, no order and no confirmation',async()=>{
+ const f=await fixture(true);
+ assert.equal(f.plan.id,'old');assert.equal(f.run.previewOnly,true);
+ assert.equal(f.queue.length,0);assert.equal(f.writes.length,0);
+ assert.equal(f.run.lesson.tracked,1);assert.equal(mayConfirm(f.run),false);
+ assert.equal(f.sent.length,1);assert.match(f.sent[0],/46.00 → ~49.99 TON/);
+ assert.match(await publishAutomatic({...f.run,scheduledDay:new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow'}).format(new Date())},f.deps),/Неполные/);
+});
 test('daily scheduled scan publishes a verified proposal once, rechecks price, writes and reads back once',async()=>{
  const f=await fixture();
  assert.equal(f.run.automatic,true);

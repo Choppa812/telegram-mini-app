@@ -60,7 +60,7 @@ export async function stopPendingAuto(store){
 // The old market and subsequent fills may have changed during discovery.
 // A fresh daily checkpoint and unchanged inventory are mandatory.
 export async function publishAutomatic(run,{store,key,enqueue,accountReader=readSatellite,now=Date.now()}){
- if(!run.automatic||!run.weekly||run.maxPerCollection!==3||!run.scheduledDay||
+ if(!run.automatic||run.previewOnly||!run.weekly||run.maxPerCollection!==3||!run.scheduledDay||
     day(now)!==run.scheduledDay||run.studyError||run.retryIndices||
     !valid(run.startedAt)||!valid(run.finishedAt)||run.finishedAt<run.startedAt||run.finishedAt>now||
     now-run.startedAt>3*3600000||!run.coverage.length||run.coverage.length!==run.discoveryTotal||
