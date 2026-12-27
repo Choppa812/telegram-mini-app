@@ -39,7 +39,7 @@ function observedModels(items){
 
 // Read-only inventory and sales discovery. A scan is not a trading plan.
 export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>setTimeout(r,ms)),
-  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false,limitDiscovery=false,filterLocally=false}={}) {
+  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false,limitDiscovery=false,filterLocally=false,modelOffset=0,modelTake=0}={}) {
   if(!key)throw new Error('API_KEY_MISSING');
   const request=async(path,body)=>{
     // Same history and collection pacing as the independent catalogue scan.
@@ -67,16 +67,26 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         row.models=detail.models.map(m=>({name:m.name,day:summary([]),week:summary([])}));
         row.backdrops=detail.backdrops.map(b=>b.name);
       }
-      let dictionary;
+      let dictionary,group;
       if(filterLocally&&historyOnly&&backdrop==='Black'){
-        try{dictionary=backdropList(collection,await request('/gift/collection/'+encodeURIComponent(collection.name)));}
+        let detail;
+        try{detail=await request('/gift/collection/'+encodeURIComponent(collection.name));dictionary=backdropList(collection,detail);}
         catch(error){if(['READ_HTTP_401','READ_HTTP_403'].includes(error.message))throw error;}
         row.dictionary=dictionary?.length??0;
         row.hasExactBlack=dictionary?dictionary.includes('Black'):null;
+        if(modelTake&&row.hasExactBlack){
+          const names=detail.models.map(m=>m?.name).sort();
+          if(!Number.isInteger(modelOffset)||modelOffset<0||modelOffset>=names.length||
+             !Number.isInteger(modelTake)||modelTake<1||modelTake>100||new Set(names).size!==names.length||
+             names.some(name=>typeof name!=='string'||!name.trim()))throw Error('INVALID_ATTRIBUTES');
+          group=names.slice(modelOffset,modelOffset+modelTake);
+          row.partition={names,start:modelOffset,end:modelOffset+group.length};
+        }
       }
       const sales=[],seen=new Set();let oldest=Infinity;
       for(let page=0;page<maxPages;page++){
-        const data=await request('/history/'+encodeURIComponent(collection.name),{page,pageSize:20,sortBy:'date',...(backdrop&&!filterLocally?{backdrops:[backdrop]}:{})});
+        const data=await request('/history/'+encodeURIComponent(collection.name),{page,pageSize:20,sortBy:'date',
+          ...(group?{models:group,backdrops:['Black']}:backdrop&&!filterLocally?{backdrops:[backdrop]}:{})});
         if(!Array.isArray(data?.content))throw new Error('INVALID_HISTORY');
         if(filterLocally&&(data.error||data.success===false||data.ok===false||data.content.length>20||
            (data.page?.number!=null&&data.page.number!==page)))throw Error('INVALID_HISTORY');
@@ -96,6 +106,8 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         row.pages++;
         for(let i=0;i<data.content.length;i++){
           const sale=data.content[i],id=sale._id;
+          if(group&&(!group.includes(sale.modelName)||sale.backdropName!=='Black'||
+            normalizedName(sale.collectionName)!==normalizedName(collection.name)))throw new Error('INVALID_HISTORY');
           if(typeof id!=='string'||!id)throw new Error('MISSING_SALE_ID');
           // A new trade at the front of the book can repeat a page boundary.
           // Only previously identified trades may be newer than that boundary.
@@ -117,6 +129,7 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         oldest=Math.min(oldest,times.at(-1)??oldest);
         if(filterLocally&&data.content.length===0&&Number(data.page?.totalElements)>page*20)
           throw new Error('INVALID_HISTORY');
+        if(group&&data.content.length<20&&data.page?.totalElements===page*20+data.content.length){row.complete=true;break;}
         if(filterLocally?(data.content.length===0||times[0]<now-7*86400000):
            data.content.length<20||oldest<now-7*86400000){row.complete=true;break;}
       }

@@ -336,14 +336,15 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
  }finally{await store.releaseCatalogLease(lease);}
 }
 function discoveryCursor(run){
- return {discoveryIndex:run.discoveryIndex,...(run.discoveryRetry?{discoveryAttempt:run.discoveryRetry.attempt}:{})};
+ return {discoveryIndex:run.discoveryIndex,...(run.discoveryRetry?{discoveryAttempt:run.discoveryRetry.attempt}:{}),
+  ...(run.partition?{modelOffset:run.partition.end}:{})};
 }
 
 function queueDiscovery(run,enqueue){
  const retry=run.discoveryRetry;
  return enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index,...discoveryCursor(run)},
-  {idempotencyKey:run.id+':discover:'+run.discoveryIndex+(retry?':attempt:'+retry.attempt:''),
-   ...(retry?{delaySeconds:retry.attempt===1?10:30}:{}),retentionSeconds:604800});
+  {idempotencyKey:run.id+':discover:'+run.discoveryIndex+(retry?':attempt:'+retry.attempt:'')+(run.partition?':models:'+run.partition.end:''),
+   ...(retry&&!run.partition?{delaySeconds:retry.attempt===1?10:30}:{}),retentionSeconds:604800});
 }
 
 // A retry is a new bounded queue delivery for just this index. Do not feed
@@ -360,8 +361,11 @@ async function readCatalogIndex(run,key,scan){
  // if it rejects the backdrop parameter. Validate the entire window locally.
  if(retry?.filterLocally||/^(READ_HTTP_400|READ_HTTP_422)$/.test(retry?.error??prior?.error))
   options.filterLocally=true;
- const known=retry?.collection??(prior?.missingName?null:prior?.collection);
- const expected=run.discoveryTotal??retry?.total??(prior?run.coverage.length:null);
+ const parts=run.partition;
+ if(options.filterLocally||parts)Object.assign(options,{filterLocally:true,modelTake:attempt===2?2:5,
+   modelOffset:parts?.end??0,now:parts?.now??Date.now()});
+ const known=parts?.name??retry?.collection??(prior?.missingName?null:prior?.collection);
+ const expected=run.discoveryTotal??parts?.total??retry?.total??(prior?run.coverage.length:null);
  options.maxPages=retry?.maxPages??(prior?.error==='PAGE_LIMIT_REACHED'?100:60);
  // Leave headroom for the inner per-request retry, checkpoint and enqueue.
  const deadline=AbortSignal.timeout(190000);
@@ -383,6 +387,23 @@ async function readCatalogIndex(run,key,scan){
   else if(row.complete!==true&&!(options.filterLocally&&row.excludedBlack&&row.dictionary>0&&row.hasExactBlack===false&&!row.combinations?.length))
    error=/^(READ_HTTP_\d{3}|INVALID_ATTRIBUTES|INVALID_HISTORY|UNSORTED_HISTORY|MISSING_SALE_ID|PAGE_LIMIT_REACHED|READ_FAILED)$/.test(row.error)?row.error:'READ_FAILED';
  }
+ if(!error&&(parts||row.partition)){
+  const p=row.partition;
+  if(!p||p.start!==(parts?.end??0)||p.end<=p.start||p.end>p.names.length||
+     parts&&JSON.stringify(parts.names)!==JSON.stringify(p.names))error='CATALOG_CHANGED';
+  else{
+   const combinations=[...(parts?.combinations??[]),...row.combinations];
+   const observedSales=(parts?.observedSales??0)+row.observedSales;
+   const pages=(parts?.pages??0)+row.pages;
+   if(p.end<p.names.length){
+    run.partition={name:row.collection,names:p.names,total,end:p.end,now:options.now,combinations,observedSales,pages};
+    return null;
+   }
+   Object.assign(row,{combinations,observedSales,pages,partitionModels:p.names.length});
+   delete row.partition;
+  }
+ }
+ delete run.partition;
  const collection=known??(error==='CATALOG_CHANGED'||error==='INVALID_CATALOG'?null:row?.collection);
  if(error&&attempt<2&&!['READ_HTTP_401','READ_HTTP_403'].includes(error)){
   run.discoveryRetry={attempt:attempt+1,collection,total,error,...(options.filterLocally?{filterLocally:true}:{}),
@@ -395,7 +416,7 @@ async function readCatalogIndex(run,key,scan){
  // visible and fail closed, never fabricate a completed single-item catalog.
  return {startedAt:result?.startedAt??new Date().toISOString(),catalogTotal:total,readAttempts:attempt+1,
   collections:[{collection:collection||'№'+(index+1),missingName:!collection,complete:false,error,
-    dictionary:row?.dictionary,hasExactBlack:row?.hasExactBlack,combinations:[]}]};
+    dictionary:row?.dictionary,hasExactBlack:row?.hasExactBlack,pages:row?.pages,combinations:[]}]};
 }
 
 export async function processResearchStep(message,{store,key,send,enqueue,variantReader=readVariant,marketReader=readCrossMarket,scan=scanCatalog,wait=sleep,supplyReader=readModelSupply,accountReader=readSatellite}){
@@ -408,7 +429,8 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    return;
   }
   if(run.status==='discovering'){
-   if(message.discoveryIndex===run.discoveryIndex&&(message.discoveryAttempt??0)===(run.discoveryRetry?.attempt??0)){
+   if(message.discoveryIndex===run.discoveryIndex&&(message.discoveryAttempt??0)===(run.discoveryRetry?.attempt??0)&&
+      (message.modelOffset??0)===(run.partition?.end??0)){
     const result=await readCatalogIndex(run,key,scan);
     if(!result){
      run.progressAt=Date.now();
@@ -450,6 +472,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
      const coverage=result.collections.map(r=>({collection:r.collection,complete:r.complete,error:r.error,observedSales:r.observedSales,date:result.startedAt,
       ...(r.excludedBlack?{excludedBlack:true}:{}),
       ...(r.dictionary!==undefined?{dictionary:r.dictionary,hasExactBlack:r.hasExactBlack}:{}),
+      ...(r.pages!==undefined?{pages:r.pages}:{}),...(r.partitionModels?{partitionModels:r.partitionModels}:{}),
       ...(result.readAttempts?{attempts:result.readAttempts}:{}),...(r.missingName?{missingName:true}:{}),
       ...(run.limitSearch?{traded:(r.combinations??[]).filter(c=>c.backdrop==='Black').length}:{})}));
      if(run.retryIndices){

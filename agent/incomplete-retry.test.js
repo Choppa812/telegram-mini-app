@@ -30,6 +30,40 @@ async function fixture(scan,{scheduled=false}={}){
   for(let i=0;queue.length;i++){assert.ok(i<20,'bounded queue');await next();}
  }};
 }
+test('model groups cover only the requested Black models, queue replay is idempotent and all groups must finish',async()=>{
+ const names=['A','B','C','D','E','F','G'];
+ const seen=[];
+ const f=await fixture((key,options)=>scanCatalog(key,{...options,pause:async()=>{},fetcher:async(url,opt)=>{
+  const json=async data=>({ok:true,status:200,json:async()=>data});
+  if(url.pathname.endsWith('/gift/collections'))return json([{name:'Busy'}]);
+  if(!opt.body)return json({name:'Busy',models:names.map(name=>({name})),backdrops:[{name:'Black'}]});
+  const body=JSON.parse(opt.body);if(!body.models)return {ok:false,status:400};
+  assert.deepEqual(body.backdrops,['Black']);seen.push(...body.models);
+  const content=Array.from({length:8},(_,i)=>({_id:body.models[0]+i,collectionName:'Busy',modelName:body.models[0],
+   backdropName:'Black',number:i+1,soldAt:new Date(options.now-3600000*(i+1)).toISOString(),market:'mrkt',normalizedPrice:45}));
+  return json({content,page:{number:0,totalElements:8}});
+ }}));
+ await f.next();
+ const msg=f.queue[0].message;
+ await f.next();assert.equal(f.run.partition.end,5);assert.equal(f.run.coverage.length,0);
+ await f.next(msg);assert.equal(seen.length,5);assert.equal(f.run.candidates.length,0);
+ await f.drain();
+ assert.deepEqual(seen,names);assert.equal(f.run.coverage[0].partitionModels,7);
+ assert.equal(f.run.coverage[0].observedSales,16);assert.equal(f.run.coverage[0].complete,true);
+ assert.equal(f.variants.length,2);
+});
+test('a changing model dictionary cannot silently truncate history',async()=>{
+ const f=await fixture((_,opts,n)=>{
+  if(n===1)return response('Busy',1,'READ_HTTP_400');
+  const r=response('Busy',1,null,[item('invalid')]);
+  Object.assign(r.collections[0],{observedSales:2,pages:1,partition:opts.modelOffset?
+    {start:1,end:2,names:['A','C']}:{start:0,end:1,names:['A','B']}});
+  return r;
+ });
+ await f.drain();
+ assert.equal(f.run.coverage[0].complete,false);assert.equal(f.run.coverage[0].error,'CATALOG_CHANGED');
+ assert.equal(f.variants.length,0);assert.equal(f.run.partition,undefined);
+});
 test('only the incomplete index is retried and partial names do not reach candidate selection',async()=>{
  const f=await fixture((_,{offset},n)=>offset===0?response('A',3):
    offset===1?response('B',3,n===2?'READ_HTTP_503':null,[item(n===2?'discard':'valid')]):response('C',3));
