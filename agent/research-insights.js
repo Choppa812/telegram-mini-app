@@ -36,7 +36,7 @@ export async function inspectBackground(store,run,now=Date.now(),log=console.inf
   const recent=paper&&paper.lastAt>=run.finishedAt;
   const stats={
    catalog:[count(rows.length),count(unsettled.length)],limited:unsettled.filter(c=>c.error==='PAGE_LIMIT_REACHED').length,
-   gaps:unsettled.slice(0,5).map(c=>allowedErrors.has(c.error)?c.error:'other'),vacancies:auditVacancies(run,plan),
+   gaps:unsettled.slice(0,5).map(c=>allowedErrors.has(c.error)||/^READ_HTTP_\d{3}$/.test(c.error)?c.error:'other'),vacancies:auditVacancies(run,plan),
    paperTotal:count(paper?.universe?.total),paperComplete:count(paper?.universe?.complete),
    examined:count(run.candidates?.length),screened:count(run.screened),eligible:count(run.qualified?.length),
    noEntry:count(run.demandStats?.noEntry),poorExit:count(run.demandStats?.poorExit),noPair:count(run.demandStats?.noPair),

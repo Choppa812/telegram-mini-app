@@ -5,11 +5,33 @@ import {checkedPartial,summarizePartial,previousKey} from './research-confirmati
 import {reservePolicy} from './reserve-apply.js';
 import {readSatellite} from './satellite.js';
 import {sameGift} from './apply-status.js';
+import {matchesVenue} from './value-policy.js';
 
 const day=now=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
 const time=now=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}).format(now);
 const valid=x=>Number.isFinite(x)&&x>0;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+
+// Before vacant snapshots were stored, a retained (never queued) row could
+// become partialSkipped only on a verified daily disable. Some provider
+// responses drop the inactive limit. Recover just this transition, never a
+// manual stop, a purchase, an uncertain submission or a different filter.
+function clearedLegacyCap(s,r,plan){
+ const initial=r.replaces;
+ if(s.portalsAutobuyMaxPrice!=null||plan?.status!=='completed'||!plan.partial||plan.automatic||
+    !Array.isArray(plan.additions)||plan.additions.includes(s._id)||!r.partial||r.automatic||
+    r.preserveExisting!==true||r.partialSkipped!==true||r.pricing!=='value'||
+    !valid(r.partialPrice)||r.partialPrice>r.ceiling||!valid(r.ceiling)||!r.venue||
+    plan.reservePolicy?.pendingWrite||plan.reservePolicy?.hold||
+    plan.reservePolicy?.pending?.some(j=>j.id===s._id)||
+    !initial||initial._id!==s._id||!sameGift(initial,r)||!matchesVenue(initial,r.venue)||
+    !matchesVenue(r.partialFlags,r.venue)||initial.portalsAutobuy!==true||
+    initial.portalsAutobuyQuantity!==1||Number(initial.portalsAutobuyMaxPrice)!==r.partialPrice)return false;
+ const expected={...initial,portalsAutobuy:false,portalsAutobuyQuantity:0,
+   autobuyTg:false,autobuyMrkt:false,autobuyPortals:false,autobuyTonnel:s.autobuyTonnel,
+   portalsAutobuyMaxPrice:s.portalsAutobuyMaxPrice};
+ return samePartialSlot(s,expected);
+}
 
 export function freeForAutomatic(slots,plan){
  const rules=new Map((plan?.rows??[]).map(r=>[r.subscriptionId,r]));
@@ -24,7 +46,8 @@ export function freeForAutomatic(slots,plan){
   // Migration of a verified disable from the former controller. An active
   // row that merely became inactive (filled or manually paused) has no flag.
   return !!r.partialPrice&&sameGift(s,r)&&s.portalsAutobuyQuantity===0&&
-   Number(s.portalsAutobuyMaxPrice)===r.partialPrice&&s.autobuyMrkt===false&&s.autobuyTg===false&&s.autobuyPortals===false;
+   (Number(s.portalsAutobuyMaxPrice)===r.partialPrice||clearedLegacyCap(s,r,plan))&&
+   s.autobuyMrkt===false&&s.autobuyTg===false&&s.autobuyPortals===false;
  }).map(s=>s._id);
 }
 

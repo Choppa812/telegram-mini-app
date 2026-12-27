@@ -27,7 +27,7 @@ function observedModels(items){
 
 // Read-only inventory and sales discovery. A scan is not a trading plan.
 export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>setTimeout(r,ms)),
-  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false,limitDiscovery=false}={}) {
+  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false,limitDiscovery=false,filterLocally=false}={}) {
   if(!key)throw new Error('API_KEY_MISSING');
   const request=async(path,body)=>{
     // Same history and collection pacing as the independent catalogue scan.
@@ -57,8 +57,10 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
       }
       const sales=[],seen=new Set();let oldest=Infinity;
       for(let page=0;page<maxPages;page++){
-        const data=await request('/history/'+encodeURIComponent(collection.name),{page,pageSize:20,sortBy:'date',...(backdrop?{backdrops:[backdrop]}:{})});
+        const data=await request('/history/'+encodeURIComponent(collection.name),{page,pageSize:20,sortBy:'date',...(backdrop&&!filterLocally?{backdrops:[backdrop]}:{})});
         if(!Array.isArray(data?.content))throw new Error('INVALID_HISTORY');
+        if(filterLocally&&(data.error||data.success===false||data.ok===false||data.content.length>20||
+           (data.page?.number!=null&&data.page.number!==page)))throw Error('INVALID_HISTORY');
         const times=data.content.map(s=>Date.parse(s.soldAt));
         if(times.some(t=>!Number.isFinite(t))||times.some((t,i)=>i&&t>times[i-1]))throw new Error('UNSORTED_HISTORY');
         const before=seen.size;
@@ -74,13 +76,19 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
           if(times[i]>now||times[i]<now-7*86400000||historyOnly&&isRetiredMarket(sale.market))continue;
           if(typeof sale.backdropName!=='string'||!sale.backdropName.trim())throw new Error('INVALID_HISTORY');
           if(backdrop&&sale.backdropName!==backdrop)continue;
+          if(filterLocally&&sale.collectionName!=null){
+            const normalize=s=>String(s).normalize('NFKC').toLowerCase().replace(/[\s\p{Pd}'’]/gu,'');
+            if(normalize(sale.collectionName)!==normalize(collection.name))throw new Error('INVALID_HISTORY');
+          }
           const price=Number(sale.normalizedPrice);
           if(typeof sale.modelName!=='string'||!sale.modelName.trim()||!Number.isFinite(price)||price<=0)throw new Error('INVALID_HISTORY');
           sales.push(sale);
         }
         if(before===seen.size&&data.content.length>=20)throw new Error('UNSORTED_HISTORY');
         oldest=Math.min(oldest,times.at(-1)??oldest);
-        if(data.content.length<20||oldest<now-7*86400000){row.complete=true;break;}
+        if(filterLocally&&data.content.length===0&&Number(data.page?.totalElements)>page*20)
+          throw new Error('INVALID_HISTORY');
+        if((filterLocally?data.content.length===0:data.content.length<20)||oldest<now-7*86400000){row.complete=true;break;}
       }
       for(const model of row.models){const matching=sales.filter(s=>s.modelName===model.name);
         model.week=summary(matching);model.day=summary(matching.filter(s=>Date.parse(s.soldAt)>=now-86400000));}

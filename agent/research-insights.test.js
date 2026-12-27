@@ -6,6 +6,7 @@ import {recordDemand,demandText,inspectBackground,auditVacancies} from './resear
 import {reviewSkipped} from './slot-review.js';
 import {venueFlags,VALUE_VERSION} from './value-policy.js';
 import {scanCatalog} from './catalog-scan.js';
+import {freeForAutomatic} from './automatic.js';
 import {mayConfirm,previousKey} from './research-confirmation.js';
 const H=3600000;
 const t={collection:'Card',model:'Ace',backdrop:'Black'};
@@ -85,4 +86,36 @@ test('history paging accepts only previously observed overlap, not new out-of-or
  assert.equal(success.complete,true);assert.equal(success.observedSales,22);
  assert.equal((await scan([{...trades[17],_id:'unexpected'}])).error,'UNSORTED_HISTORY');
  assert.equal((await scan(trades.slice(0,20))).error,'UNSORTED_HISTORY');
+});
+test('a provider-cleared legacy price needs the exact retained live row and a verified controller stop',()=>{
+ const previous={_id:'s',collectionName:'Card',modelNames:['Ace'],backdropNames:['Black'],portalsAutobuy:true,
+  portalsAutobuyMaxPrice:46,portalsAutobuyQuantity:1,...venueFlags('mrkt')};
+ const off={...previous,portalsAutobuy:false,portalsAutobuyQuantity:0,portalsAutobuyMaxPrice:null,...venueFlags(null)};
+ const row={...t,subscriptionId:'s',partial:true,partialPrice:46,ceiling:50,venue:'mrkt',pricing:'value',
+  partialFlags:venueFlags('mrkt'),preserveExisting:true,partialSkipped:true,replaces:previous};
+ const plan={rows:[row],partial:true,additions:[],status:'completed'};
+ assert.deepEqual(freeForAutomatic([off],plan),['s']);
+ for(const change of [{portalsAutobuyMaxPrice:0},{portalsAutobuyMaxPrice:12},{autobuyMrkt:true},
+   {modelNames:['Other']},{portalsAutobuyQuantity:1},{numberPattern:'11'}])
+   assert.deepEqual(freeForAutomatic([{...off,...change}],plan),[]);
+ for(const change of [{partialSkipped:false},{partialPrice:44},{preserveExisting:false},{vacant:previous},{venue:'portals'}])
+   assert.deepEqual(freeForAutomatic([off],{...plan,rows:[{...row,...change}]}),[]);
+ for(const change of [{status:'blocked'},{additions:['s']},{automatic:true},{reservePolicy:{pendingWrite:{slot:1}}}])
+   assert.deepEqual(freeForAutomatic([off],{...plan,...change}),[]);
+});
+test('local fallback checks a full time window and never uses a non-Black gift',async()=>{
+ const read=async collectionName=>{
+  const calls=[];
+  const result=await scanCatalog('test',{now,historyOnly:true,limitDiscovery:true,filterLocally:true,backdrop:'Black',pause:async()=>{},
+   fetcher:async(url,params)=>({ok:true,json:async()=>{
+    if(!params.body)return [{name:'Card'}];
+    const body=JSON.parse(params.body);assert.equal(body.backdrops,undefined);calls.push(body.page);
+    if(body.page===1)return {content:[]};
+    return {content:['Black','Onyx Black'].map((backdropName,i)=>({_id:String(i),modelName:'Ace',backdropName,collectionName,
+     normalizedPrice:50,soldAt:new Date(now-H).toISOString()}))};
+   }})});
+  return {calls,row:result.collections[0]};
+ };
+ const {calls,row}=await read('Card');assert.deepEqual(calls,[0,1]);assert.equal(row.complete,true);assert.equal(row.observedSales,1);
+ assert.equal((await read('Other')).row.complete,false);
 });

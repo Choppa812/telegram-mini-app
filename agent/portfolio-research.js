@@ -347,6 +347,10 @@ async function readCatalogIndex(run,key,scan){
  const retry=run.discoveryRetry;
  const prior=run.retryIndices?run.coverage[index]:null;
  const attempt=retry?.attempt??0;
+ // Fall back to the same documented history, unfiltered by the server, only
+ // if it rejects the backdrop parameter. Validate the entire window locally.
+ if(retry?.filterLocally||/^(READ_HTTP_400|READ_HTTP_422)$/.test(retry?.error??prior?.error))
+  options.filterLocally=true;
  const known=retry?.collection??(prior?.missingName?null:prior?.collection);
  const expected=run.discoveryTotal??retry?.total??(prior?run.coverage.length:null);
  options.maxPages=retry?.maxPages??(prior?.error==='PAGE_LIMIT_REACHED'?100:60);
@@ -371,7 +375,7 @@ async function readCatalogIndex(run,key,scan){
  }
  const collection=known??(error==='CATALOG_CHANGED'||error==='INVALID_CATALOG'?null:row?.collection);
  if(error&&attempt<2&&!['READ_HTTP_401','READ_HTTP_403'].includes(error)){
-  run.discoveryRetry={attempt:attempt+1,collection,total,error,
+  run.discoveryRetry={attempt:attempt+1,collection,total,error,...(options.filterLocally?{filterLocally:true}:{}),
    maxPages:error==='PAGE_LIMIT_REACHED'?Math.min(options.maxPages+40,140):options.maxPages};
   return null;
  }
@@ -592,7 +596,7 @@ async function sendScheduledResearch(run,store,send,deps){
     return `${a.collection} / ${a.model} · ${a.ceiling.toFixed(2)} → ~${r.value.exit.toFixed(2)} TON`;
    })??[];
    const missing=run.coverage.filter(c=>!c.complete);
-   const gaps=missing.length?'Нет полной истории · '+missing.slice(0,3).map(c=>c.collection).join(', '):null;
+   const gaps=missing.length?'Нет полной истории · '+missing.slice(0,3).map(c=>c.collection+(/^READ_HTTP_\d{3}$/.test(c.error)?' (HTTP '+c.error.slice(-3)+')':'')).join(', '):null;
    await inspectBackground(store,run);
    await send([head,gaps,body,demandText(run),...top,'Без записи. Автоподбор по расписанию.'].filter(Boolean).join('\n'));
   }else{
