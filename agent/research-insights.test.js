@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {startResearch,processResearchStep} from './portfolio-research.js';
 import {evidenceSummary} from './weekly-pricing.js';
-import {recordDemand,demandText,inspectBackground} from './research-insights.js';
+import {recordDemand,demandText,inspectBackground,auditVacancies} from './research-insights.js';
 import {reviewSkipped} from './slot-review.js';
 import {venueFlags,VALUE_VERSION} from './value-policy.js';
+import {scanCatalog} from './catalog-scan.js';
 import {mayConfirm,previousKey} from './research-confirmation.js';
 const H=3600000;
 const t={collection:'Card',model:'Ace',backdrop:'Black'};
@@ -66,4 +67,22 @@ test('slot review never recommends a historical cap with no trade in range',asyn
   reader:async path=>({ok:true,data:path==='/user/me'?{tonBalance:100}:[off]}),historyReader:async()=>history(),marketReader:async()=>market()});
  assert.match(result,/Нет сопоставимых сделок в пределах лимита/);
  assert.doesNotMatch(result,/подходит цена/);
+});
+test('diagnostic counters distinguish unmapped stops from earlier controller disables without printing identities',()=>{
+ const slots=['one','two','three','four'].map(_id=>({_id,collectionName:'Card',modelNames:['Ace'],backdropNames:['Black'],
+  portalsAutobuy:false,portalsAutobuyQuantity:0,portalsAutobuyMaxPrice:0,...venueFlags(null)}));
+ const rows=slots.slice(1).map((s,i)=>({...t,subscriptionId:s._id,partialSkipped:i>0,partialPrice:12}));
+ rows[2].vacant=slots[3];
+ assert.deepEqual(auditVacancies({slots},{rows}),{unmapped:1,noDisable:1,zeroCap:1,exact:1});
+});
+test('history paging accepts only previously observed overlap, not new out-of-order or stalled pages',async()=>{
+ const trades=Array.from({length:22},(_,i)=>({_id:String(i),modelName:'Ace',backdropName:'Black',market:'mrkt',
+  normalizedPrice:50,soldAt:new Date(now-(i+1)*H).toISOString()}));
+ const scan=async tail=>(await scanCatalog('test',{now,historyOnly:true,backdrop:'Black',pause:async()=>{},
+  fetcher:async(url,params)=>({ok:true,json:async()=>!params.body?[{name:'Card'}]:
+   {content:JSON.parse(params.body).page===0?trades.slice(0,20):tail}})})).collections[0];
+ const success=await scan(trades.slice(17));
+ assert.equal(success.complete,true);assert.equal(success.observedSales,22);
+ assert.equal((await scan([{...trades[17],_id:'unexpected'}])).error,'UNSORTED_HISTORY');
+ assert.equal((await scan(trades.slice(0,20))).error,'UNSORTED_HISTORY');
 });

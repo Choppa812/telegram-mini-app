@@ -22,7 +22,9 @@ function progressText(run){
   const summary=p?.error?'план не прошёл сверку':
    Array.isArray(p?.additions)?`кандидатов ${p.additions.length} · запасных ${p.reserves?.length??0}`:
    run.selected?.length?'расчёт завершён':'нет новых вариантов';
-  return `Black · ${dateText(run.finishedAt)} · ${summary}`;
+  const missing=run.coverage?.filter(c=>!c.complete)??[];
+  return `Black · ${dateText(run.finishedAt)} · ${summary}`+
+   (missing.length?'\nНеполная история · '+missing.slice(0,3).map(c=>c.collection).join(', '):'');
  }
  if(run.status==='discovering')return `Black · коллекции ${run.coverage?.length??0}/${run.discoveryTotal??'…'}`;
  if(run.status==='running')return `Black · сочетания ${run.index}/${run.candidates.length}`;

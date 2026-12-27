@@ -60,13 +60,17 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         const data=await request('/history/'+encodeURIComponent(collection.name),{page,pageSize:20,sortBy:'date',...(backdrop?{backdrops:[backdrop]}:{})});
         if(!Array.isArray(data?.content))throw new Error('INVALID_HISTORY');
         const times=data.content.map(s=>Date.parse(s.soldAt));
-        if(times.some(t=>!Number.isFinite(t))||times.some((t,i)=>i&&t>times[i-1])||
-          (times.length&&times[0]>oldest))throw new Error('UNSORTED_HISTORY');
+        if(times.some(t=>!Number.isFinite(t))||times.some((t,i)=>i&&t>times[i-1]))throw new Error('UNSORTED_HISTORY');
+        const before=seen.size;
         row.pages++;
         for(let i=0;i<data.content.length;i++){
           const sale=data.content[i],id=sale._id;
           if(typeof id!=='string'||!id)throw new Error('MISSING_SALE_ID');
-          if(seen.has(id))continue;seen.add(id);
+          // A new trade at the front of the book can repeat a page boundary.
+          // Only previously identified trades may be newer than that boundary.
+          if(seen.has(id))continue;
+          if(times[i]>oldest)throw new Error('UNSORTED_HISTORY');
+          seen.add(id);
           if(times[i]>now||times[i]<now-7*86400000||historyOnly&&isRetiredMarket(sale.market))continue;
           if(typeof sale.backdropName!=='string'||!sale.backdropName.trim())throw new Error('INVALID_HISTORY');
           if(backdrop&&sale.backdropName!==backdrop)continue;
@@ -74,7 +78,8 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
           if(typeof sale.modelName!=='string'||!sale.modelName.trim()||!Number.isFinite(price)||price<=0)throw new Error('INVALID_HISTORY');
           sales.push(sale);
         }
-        oldest=times.at(-1)??oldest;
+        if(before===seen.size&&data.content.length>=20)throw new Error('UNSORTED_HISTORY');
+        oldest=Math.min(oldest,times.at(-1)??oldest);
         if(data.content.length<20||oldest<now-7*86400000){row.complete=true;break;}
       }
       for(const model of row.models){const matching=sales.filter(s=>s.modelName===model.name);
