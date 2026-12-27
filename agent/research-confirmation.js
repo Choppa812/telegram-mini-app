@@ -5,7 +5,7 @@ import {venueLabel,VALUE_VERSION} from './value-policy.js';
 
 export const slotTarget = run => run?.slotTarget ?? 28;
 export const researchPageCount = run => Math.ceil(((run?.selected?.length||0)+(run?.reserves?.length||0))/7);
-export const approvalDeadline=run=>Math.min(run.finishedAt,...[...run.selected,...(run.reserves??[])].map(r=>r.checkedAt))+86400000;
+export const approvalDeadline=run=>Math.min(run.finishedAt,...[...run.selected,...(run.reserves??[]),...(run.alternates??[])].map(r=>r.checkedAt))+86400000;
 export const hasReserveScope=run=>run?.reserveTarget===10&&run.limitSearch===true&&
  Array.isArray(run.reserves)&&run.reserves.length>0&&run.partialPreview?.reserves?.length===run.reserves.length&&
  run.partialPreview.active>run.partialPreview.unmanaged;
@@ -18,7 +18,7 @@ export function previousKey(plan){
 export function freshResearch(run,now=Date.now()){
  const recent=n=>Number.isFinite(n)&&n<=now&&now-n<=86400000;
  return recent(run?.finishedAt)&&(run.valuationVersion!==VALUE_VERSION||
-   [...run.selected,...(run.reserves??[])].every(row=>row.value&&!row.value.paperOnly&&!row.paperOnly&&recent(row.checkedAt)));
+   [...run.selected,...(run.reserves??[]),...(run.alternates??[])].every(row=>row.value&&!row.value.paperOnly&&!row.paperOnly&&recent(row.checkedAt)));
 }
 export function partialError(error){
  return Object.hasOwn(partialErrors,error?.message)?partialErrors[error.message]:
@@ -35,6 +35,7 @@ export function summarizePartial(result){
   ({slot,subscriptionId,collection,model,venue,ceiling,allowWatch,...(limitMode?{limitMode:true}:{})})),matched,skipped,free,
   ...(result.reserves?{reserves:result.reserves.map(({collection,model,venue,ceiling,allowWatch,limitMode})=>
     ({collection,model,venue,ceiling,allowWatch,...(limitMode?{limitMode:true}:{})}))}:{}),
+  ...(result.alternates?{poolDigest:createHash('sha256').update(JSON.stringify([result.additions,result.reserves,result.alternates])).digest('hex')}:{}),
   active:retained.length+unmanaged.length,unmanaged:unmanaged.length};
 }
 export function attachPartialPreview(run,active){
@@ -64,6 +65,7 @@ function inventoryText(run,now){
   const price=number(r.ceiling);
   const net=v?.exit*(1-v?.sellFee)-v?.transfer-r.ceiling*(1+v?.buyFee);
   const forecast=Number.isFinite(net)&&net>0?`${price} → ${number(v.exit)} (+${number(net)})`:`${price} → нет оценки`;
+  if(quote?.weekly?.proof?.kind==='liquid')return `${r.collection} / ${r.model} · ${venueLabel(r.venue)} · ${forecast} · ${v.routeWeek} за 7 дн.`;
   const risk=v?.entries===0?'нет сделок в лимите':v?.hits72===1?'1 пример':
    !r.allowWatch&&v?.hits72>=2?`спрос ${v.hits72}×`:
    quote?.weekly?.confirmed?'есть пример':'нет повторного спроса';
@@ -78,7 +80,7 @@ function inventoryText(run,now){
   lines.push(`Уже работают · №${p.matched.join(', ')}.`);
  if(p.unmanaged)lines.push(`Вне автоматического управления — ${p.unmanaged}.`);
  if(p.additions.length||p.reserves.length)lines.push('','Лимит → ориентир продажи (+запас после расчётных расходов), TON',
-  'Спрос за неделю — продажи по цели в течение 72 ч после сделок в лимите.');
+  run.marketBased?'Количество сделок за неделю на выбранной площадке.': 'Спрос за неделю — продажи по цели в течение 72 ч после сделок в лимите.');
  lines.push(...p.additions.map(r=>`№${r.slot} · ${line(r)}`));
  if(p.reserves.length)lines.push('','Запасные по приоритету',...p.reserves.map((r,i)=>`З${i+1} · ${line(r)}`));
  if(run.automatic)return [...lines,'','Прогноз по сделкам. Фактические ставки · /applystatus'].join('\n');

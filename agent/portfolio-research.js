@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {beginLearning,includeDue,observeQuote,completeLearning} from './learning.js';
 import {weeklyLimit,evidenceSummary} from './weekly-pricing.js';
+import {marketQuote} from './market-quote.js';
 import {freeForAutomatic,publishAutomatic,autoSummary} from './automatic.js';
 import {recordDemand,demandText,inspectBackground} from './research-insights.js';
 import { readVariant } from './variants.js';
@@ -167,7 +168,7 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    if(await store.isPaused())return {status:'paused'};
    const active=await store.getActiveResearchPlan();
    if(active?.status==='applying')return {status:'busy'};
-   if(previous?.scheduledDay===scheduledDay&&['completed','insufficient'].includes(previous.status)){
+   if(previous?.scheduledDay===scheduledDay&&previous.reviewTag===store.reviewTag&&['completed','insufficient'].includes(previous.status)){
     if(!previous.notifiedAt){await sendScheduledResearch(previous,store,send,{enqueue,key,accountReader});}
     return {status:'completed',duplicate:true};
    }
@@ -242,8 +243,12 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
     marketSnapshots:recentSnapshots([...ceilings,...(previous?.qualified??[])],Date.now()),
     approvedCaps:approvedCeilings(ceilings),previousKey:previousKey(approved),
     coverage:[],collectionCaps:{'Chill Flame':3},discoveryIndex:0,peers:{},supply:{},
+    ...(scheduledDay&&store.reviewTag?{reviewTag:store.reviewTag}:{}),
     scheduledDay:scheduledDay||(sameInventory?previous.scheduledDay:undefined)};
    if(run.automatic){
+    run.marketBased=true;
+    run.poolVersion=1;
+    run.alternates=[];
     run.previewOnly=!scheduledDay;
     run.autoFree=freeForAutomatic(run.slots,approved);
    }
@@ -533,6 +538,13 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
     const floors=(market.rows||[]).map(r=>r.floor).filter(f=>Number.isFinite(f)&&f>0);
     reason='EXACT_MARKET_UNAVAILABLE';
     if(useValue&&(market.ok||hasReserves(run)&&market.rows?.length===LISTING_MARKETS.length)&&floors.length){
+     if(run.marketBased&&run.automatic&&run.poolVersion===1){
+      const pick=marketQuote(candidate,{...history,valueSales},market,{now,marketNow:Date.now(),balance:run.balance});
+      if(pick.value){
+       const summary={...market,rows:market.rows.map(({listings,...row})=>row)};
+       selected={collection,model,backdrop,...pick,minWeek:3,pricing:'value',value:pick.value,history,market:summary,checkedAt:Date.now()};
+      }else reason=pick.reason;
+     }else{
      const supply=run.supply??={};
      if(!Object.hasOwn(supply,collection))supply[collection]=await supplyReader(collection,key);
      const rule=run.weekly?weeklyLimit(candidate,{...history,valueSales},market,Date.now()):null;
@@ -570,6 +582,7 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
        if(pick.snapshot)selected.fallbackSnapshot=pick.snapshot;
       }
      }else reason=pick.reason||reason;
+     }
     }else if(!useValue&&market.ok&&market.rows.length===LISTING_MARKETS.length&&floors.length){
      const floor=Math.min(...floors),price=competitivePrice({ceiling:Math.min(run.balance/1.03,candidate.approvedCeiling??Infinity,run.approvedCaps?.[identity(candidate)]??Infinity),day:history.day.q1,week:history.week.q1,floor});
      reason='NO_POSITIVE_MARGIN';
@@ -586,8 +599,10 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
    if(selected){
     if(run.fullCatalog){
      run.qualified.push(selected);
-     if(hasReserves(run))Object.assign(run,selectWithReserves(run));
-     else run.selected=run.limitSearch?selectAdditions(run):rankResearch(run.qualified,slotTarget(run));
+     if(!run.marketBased){
+      if(hasReserves(run))Object.assign(run,selectWithReserves(run));
+      else run.selected=run.limitSearch?selectAdditions(run):rankResearch(run.qualified,slotTarget(run));
+     }
     }
     else run.selected.push(selected);
    }else if(!candidate.studyOnly)run.rejected.push({collection,model,backdrop,reason});
@@ -627,7 +642,10 @@ async function sendScheduledResearch(run,store,send,deps){
    const p=run.partialPreview;
    const outside=run.coverage.filter(c=>c.excludedBlack);
    const head=`${run.retryIndices?'Досбор':'Проверка'} Black · ${run.coverage.filter(c=>c.complete).length}/${run.discoveryTotal?run.discoveryTotal-outside.length:'?'} коллекций`;
-   const body=p?.error||`Спрос подтверждён · ${run.qualified.length} из ${run.screened} расчётов\nДля свободных слотов · ${p?.additions?.length??0} · резерв ${p?.reserves?.length??0}/10`;
+   const body=p?.error||[run.marketBased?
+    `Спрос подтверждён · ${run.qualified.length} из ${run.index} проверенных сочетаний`:
+    `Спрос подтверждён · ${run.qualified.length} из ${run.screened} расчётов`,
+    `Для свободных слотов · ${p?.additions?.length??0} · резерв ${p?.reserves?.length??0}/10`].join('\n');
    const top=p?.additions?.slice(0,3).map(a=>{
     const r=run.selected.find(r=>r.collection===a.collection&&r.model===a.model);
     return `${a.collection} / ${a.model} · ${a.ceiling.toFixed(2)} → ~${r.value.exit.toFixed(2)} TON`;
@@ -640,6 +658,7 @@ async function sendScheduledResearch(run,store,send,deps){
    await send([head,scoped,gaps,asOf,body,demandText(run),...top,'Без записи. Автоподбор по расписанию.'].filter(Boolean).join('\n'));
   }else{
    const reason=await publishAutomatic(run,{store,...deps});
+   if(run.marketBased)await inspectBackground(store,run);
    if(reason&&!await store.isPaused())await send(autoSummary(run,reason));
   }
   run.notifiedAt=Date.now();
@@ -771,6 +790,14 @@ export function researchDetails(run,page){
   ...rows.slice(page*7,page*7+7).map((r,i)=>{
    const index=page*7+i;
    const label=index<run.selected.length?String(index+1):'Запасной '+(index-run.selected.length+1);
+   if(r.weekly?.proof?.kind==='liquid'){
+    const v=r.value;
+    return [`${label}. ${r.collection} / ${r.model} / Black · ${v.market}`,
+     `Медиана ${fixed(r.weekly.median)} TON · сделок 24 ч / 7 дн. — ${v.day} / ${v.week}`,
+     `Покупка до ${fixed(r.ceiling)} → продажа ~${fixed(v.exit)} TON · спрос по цели ${v.demand} за неделю`,
+     `После расчётных расходов +${fixed(v.net)} TON (${(100*v.roi).toFixed(1)}%) · цель от ${Math.round(100*v.requiredReturn)}%`,
+     `Gift Satellite · ${r.market.rows.map(m=>m.market+' '+fixed(m.floor)).join(', ')}`].join('\n');
+   }
    if(r.value)return `${label}. ${r.collection} / ${r.model} / Black · до ${fixed(r.ceiling)} TON\n${valueDetail(r.value)}\nПредложения по данным Gift Satellite — ${r.market.rows.map(m=>m.market+' '+(m.error?'недоступно':fixed(m.floor))).join(', ')}.`;
    const floors=r.market.rows.map(m=>m.floor).filter(f=>Number.isFinite(f)&&f>0);
    const exit=Math.min(r.history.day.q1,r.history.week.q1,...floors);

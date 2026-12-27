@@ -1,7 +1,7 @@
 import { applyCompetitive } from '../competitive-apply.js';
 import { runtime, sameSecret } from '../runtime.js';
 
-// Temporary one-shot cron: the published private plan is the source of truth.
+// Retired October cron, retained only for regression tests.
 // A permanent Redis marker makes subsequent invocations read-only no-ops.
 export function createCompetitiveOnceHandler({run=applyCompetitive,createRuntime=runtime}={}) { return async function handler(req,res) {
   if(req.method!=='GET')return res.status(405).end();

@@ -25,8 +25,8 @@
       "schedule": "0 17 * * *"
     },
     {
-      "path": "/api/competitive-once",
-      "schedule": "25 19 * * *"
+      "path": "/api/refill-once",
+      "schedule": "0 22 * * *"
     }
   ],
   "functions": {
@@ -51,7 +51,7 @@
     "api/telegram.js": {
       "maxDuration": 300
     },
-    "api/competitive-once.js": {
+    "api/refill-once.js": {
       "maxDuration": 300
     },
     "api/catalog-worker.js": {

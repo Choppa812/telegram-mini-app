@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCompetitiveOnceHandler } from './api/competitive-once.js';
+import { createCompetitiveOnceHandler } from './legacy/competitive-once.js';
 
 const response=()=>({statusCode:200,status(code){this.statusCode=code;return this;},json(body){this.body=body;return this;},end(){return this;}});
 test('one-shot cron checks authorization, pause and publishes only once',async()=>{

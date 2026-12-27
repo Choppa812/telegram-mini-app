@@ -80,7 +80,7 @@ export async function applyStatus({store,key,reader=readSatellite}){
   `Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
   `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
   ...(excess.length?['Свыше трёх моделей · '+excess.map(([name,n])=>name+' '+n).join(', ')]:[]),
-  ...(policy?[`Запасных в плане — ${policy.terms.candidates.length}. Использовано — ${policy.used.length}.`,
+  ...(policy?[`Запасных в плане — ${policy.terms.publicReserves??policy.terms.candidates.length}. Использовано — ${policy.used.length}.`,
    ...(policy.hold?[`Слот №${policy.hold.slot} требует сверки. Повторная запись заблокирована.`]:
     Date.now()>=policy.terms.expiresAt?['Срок автоматических замен истёк.'] :
     policy.pending.length?[`В очереди на проверку — №${policy.pending.map(j=>j.slot).join(', ')}.`]:[])]:[]),

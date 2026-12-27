@@ -127,6 +127,8 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
    const row=plan.partial?plan.rows.find(r=>r.subscriptionId===plan.additions[plan.index]):plan.rows[plan.index];
    if(!row||plan.partial&&(!row.partial||row.preserveExisting||row.partialSkipped))throw Error('INVALID_APPLICATION_TARGET');
    if(plan.automatic&&(!row.automatic||!row.weekly||row.backdrop!=='Black'||!plan.reservePolicy?.terms?.automatic))throw Error('INVALID_APPLICATION_TARGET');
+   if(plan.marketBased&&(!plan.automatic||plan.poolVersion!==1||row.proofKind!=='liquid'||row.refreshMarketCap))
+    throw Error('INVALID_APPLICATION_TARGET');
    const target=plan.partial?plan.additions.length:plan.rows.length;
    const block=async(code,stage)=>{
     plan.failureCode=code;plan.failureStage=stage;
@@ -189,7 +191,7 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
     if(plan.automatic){
      const updates=plan.rows.filter(r=>!r.preserveExisting&&!r.partialSkipped);
      if(!await store.isPaused())await send([`Автоподбор Black · выставлено ${updates.length}/${target}`,
-      `С планом совпало · ${active??'нет ответа API'} · резерв ${plan.reservePolicy.terms.candidates.length}`,
+      `С планом совпало · ${active??'нет ответа API'} · резерв ${plan.reservePolicy.terms.publicReserves??plan.reservePolicy.terms.candidates.length}`,
       updates.length?'Покупка → ориентир продажи, TON':null,
       ...updates.slice(0,8).map(r=>`№${r.slot} ${r.collection} / ${r.model} · ${r.partialPrice.toFixed(2)} → ~${r.expectedExit.toFixed(2)}`),
       plan.reservePolicy.pending.length?'На повторной проверке · '+plan.reservePolicy.pending.length:null,

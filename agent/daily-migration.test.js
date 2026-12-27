@@ -15,7 +15,7 @@ const mockHistory=(prices,now)=>({
     soldAt:new Date(now-[1,4,26,34,55,64,76,80,113][i]*HOUR).toISOString()})),
 });
 
-async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,broken,configure}={}){
+async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,broken,configure,marketBased=false}={}){
   const live={_id:id,collectionName:'Card',modelNames:['Ace'],backdropNames:['Black'],portalsAutobuy:true,
     portalsAutobuyQuantity:1,portalsAutobuyMaxPrice:current,...flags};
   const others=Array.from({length:extra},(_,index)=>({...live,_id:String(index+1).repeat(24),modelNames:['Other'+index]}));
@@ -25,7 +25,7 @@ async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,b
   edit?.(live);
   let plan={id:'legacy',status:'completed',partial:true,rows:[row]},state,checks=0;
   const jobs=[],writes=[];
-  const store={isPaused:async()=>false,isAutopilotEnabled:async()=>true,
+  const store={marketBased,isPaused:async()=>false,isAutopilotEnabled:async()=>true,
     acquireBidLease:async()=>1,releaseBidLease:noop,claimDay:async()=>1,releaseDay:noop,
     finishDay:noop,getDayReport:noop,saveDayReport:noop,saveReport:noop,
     getActiveResearchPlan:async()=>structuredClone(plan),saveActiveResearchPlan:async p=>{plan=structuredClone(p);},
@@ -34,6 +34,8 @@ async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,b
     const data=x=>({ok:true,status:200,json:async()=>structuredClone(x)});
     if(o.method==='PUT'){
       assert.equal(state.pendingWrite,true);
+      if(marketBased&&JSON.parse(o.body).portalsAutobuy)
+        assert.equal(plan.rows[0].pendingMarketPrice,JSON.parse(o.body).portalsAutobuyMaxPrice);
       assert.ok(url.pathname.endsWith('/'+id));
       const body=JSON.parse(o.body);writes.push(body);Object.assign(live,body);
       return data({});
@@ -57,6 +59,17 @@ async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,b
   return {live,plan,writes,checks,report};
 }
 
+test('new daily market review ignores stale caps but publishes first and protects changed slots',async()=>{
+  const cfg={marketBased:true,configure:r=>{r.ceiling=40;}};
+  const f=await review(cfg);
+  assert.equal(f.live.portalsAutobuyMaxPrice,46);
+  assert.equal(f.plan.rows[0].ceiling,46);
+  assert.equal(f.plan.rows[0].expectedExit,49.99);
+  assert.equal(f.plan.rows[0].pendingMarketPrice,undefined);
+  assert.equal(f.checks,3);
+  for(const changed of [{edit:s=>{s.portalsAutobuyMaxPrice=41;}},{broken:'history'},{broken:'market'}])
+    assert.deepEqual((await review({...cfg,...changed})).writes,[]);
+});
 test('pre-policy orders never increase on resale evidence alone, even for an old watch model',async()=>{
   const held=await review();
   assert.deepEqual(held.writes,[]);assert.equal(held.live.portalsAutobuyMaxPrice,40);

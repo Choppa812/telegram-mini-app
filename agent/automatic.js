@@ -6,6 +6,9 @@ import {reservePolicy} from './reserve-apply.js';
 import {readSatellite} from './satellite.js';
 import {sameGift} from './apply-status.js';
 import {matchesVenue} from './value-policy.js';
+import {validPoolEvidence} from './pool-evidence.js';
+import {selectWithReserves} from './research-selection.js';
+import {attachPartialPreview} from './research-confirmation.js';
 
 const day=now=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
 const time=now=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}).format(now);
@@ -88,7 +91,7 @@ export async function publishAutomatic(run,{store,key,enqueue,accountReader=read
     !valid(run.startedAt)||!valid(run.finishedAt)||run.finishedAt<run.startedAt||run.finishedAt>now||
     now-run.startedAt>3*3600000||!run.coverage.length||run.coverage.length!==run.discoveryTotal||
     run.coverage.some(c=>c.complete!==true&&!(c.excludedBlack===true&&c.hasExactBlack===false&&c.dictionary>0&&!c.error&&
-      ![...run.selected,...run.reserves].some(r=>r.collection===c.collection)))||run.index!==run.candidates.length)
+      ![...run.selected,...run.reserves,...(run.alternates??[])].some(r=>r.collection===c.collection)))||run.index!==run.candidates.length)
   return 'Неполные или устаревшие данные. Ставки сохранены.';
  const lease=await store.acquireBidLease();
  if(!lease)throw Error('BID_UPDATE_IN_PROGRESS');
@@ -102,29 +105,35 @@ export async function publishAutomatic(run,{store,key,enqueue,accountReader=read
    return null;
   };
   if(old?.id===run.id&&old.automatic)return schedule(old);
-  if(old?.status!=='completed'||old.inFlight!=null||old.reservePolicy?.hold||old.reservePolicy?.pendingWrite||
+  if(old?.status!=='completed'||old.inFlight!=null||old.rows?.some(r=>r.pendingMarketPrice!=null)||old.reservePolicy?.hold||old.reservePolicy?.pendingWrite||
      pendingReserves(old,now)||previousKey(old)!==run.previousKey||run.partialPreview?.error||
      (await store.getDayReport(run.scheduledDay))?.status!=='completed')
     return 'Изменился план или нужна сверка. Ставки сохранены. /applystatus';
   if(!isPartialResearch(run)||(!run.partialPreview?.additions?.length&&!run.reserves?.length))
    return 'Новых моделей с подтверждённым спросом нет.';
-  if([...run.selected,...run.reserves].some(r=>!r.weekly?.confirmed||r.value?.paperOnly||
-      !valid(r.weekly.cap)||r.ceiling>r.weekly.cap||r.value.entries<1||r.value.hits72<1||
-      !valid(r.value.hits72)||!valid(r.value.entries)||!valid(r.value.exit)||r.market?.ok!==true))
+  if([...run.selected,...run.reserves,...(run.alternates??[])].some(r=>!validPoolEvidence(r)||
+      !valid(r.weekly.cap)||r.ceiling>r.weekly.cap||!valid(r.value.exit)||r.market?.ok!==true))
     return 'Недостаточно подтверждений спроса. Ставки сохранены.';
   const [account,subs]=await Promise.all(['/user/me','/user/subscriptions'].map(p=>accountReader(p,{},key,'token')));
   const balance=Number(account?.data?.tonBalance);
   if(!account?.ok||account.data.isAutobuyEnabled!==true||!valid(balance)||!subs?.ok||!Array.isArray(subs.data))
     return 'Проверьте баланс и общий автобай в Gift Satellite.';
   const allowed=freeForAutomatic(subs.data,old);
+  if(run.marketBased&&run.poolVersion===1&&balance<(run.reviewBalance??run.balance)){
+   run.reviewBalance=balance;
+   Object.assign(run,selectWithReserves(run,now));
+   attachPartialPreview(run,old);
+   if(!run.partialPreview?.additions?.length&&!run.reserves.length)return 'Нет доступных вариантов с учётом комиссии.';
+  }
   let mapping;
   try{mapping=checkedPartial(run,subs.data,old,now);}
   catch{return 'Настройки изменились. Ставки сохранены.';}
   if(!same(summarizePartial(mapping),run.partialPreview)||mapping.additions.some(a=>!allowed.includes(a.subscriptionId))||
-    [...mapping.additions,...mapping.reserves].some(r=>!r.weekly||!r.automatic||r.backdrop!=='Black'||r.ceiling*1.03>balance+1e-8))
+    [...mapping.additions,...mapping.reserves,...(mapping.alternates??[])].some(r=>!r.weekly||!r.automatic||r.backdrop!=='Black'||r.ceiling*1.03>balance+1e-8))
     return 'Состав или баланс изменился. Новых ставок нет.';
   if(!mapping.additions.length&&!mapping.retained.length)return 'Нет слотов для автоматического управления.';
   const plan={id:run.id,status:mapping.additions.length?'applying':'completed',automatic:true,
+   ...(run.marketBased&&run.poolVersion===1?{marketBased:true,poolVersion:1}:{}),
    authority:'weekly-v1',partial:true,index:0,rows:mapping.rows,
    vacancies:subs.data.filter(s=>allowed.includes(s._id)&&!mapping.additions.some(a=>a.subscriptionId===s._id)).map(partialSlotSnapshot),
    additions:mapping.additions.map(r=>r.subscriptionId),retained:mapping.retained.length,results:[]};

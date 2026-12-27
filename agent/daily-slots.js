@@ -55,7 +55,11 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         // Make room only by retiring orders still under our control. Rows
         // with manual edits, unverified fills or missing IDs are never touched.
         const policy=auto||row.partial&&store.isAutopilotEnabled?dailyPolicy(row,auto):row;
-        const uncertain=Boolean(state.pendingWrite);
+        if(auto&&store.marketBased&&policy?.pricing==='value'&&policy.venue){
+          Object.assign(policy,{proofKind:'liquid',reviewLegacy:false,refreshMarketCap:true,
+            limitMode:true,minDay:0,minWeek:3,allowWatch:true});
+        }
+        const uncertain=Boolean(state.pendingWrite||row.pendingMarketPrice!=null);
         let step;
         if(uncertain)step={checked:1,changed:0,skipped:1,details:[`#${row.slot} — предыдущая запись не подтверждена. Проверьте /positions.`]};
         else if(!policy)step={checked:1,changed:0,skipped:1,details:[`#${row.slot} — нет подтверждённой активной ставки, без изменений.`]};
@@ -63,10 +67,20 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
           const deadline=AbortSignal.timeout(140000);
           const fetcher=(url,options={})=>fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,deadline]):deadline});
           try {
-            step=await apply(key,{portfolio:[policy],fetcher,continueOnMarketError:true,beforeWrite:async()=>{
+            step=await apply(key,{portfolio:[policy],fetcher,continueOnMarketError:true,beforeWrite:async({price,expectedExit}={})=>{
               deadline.throwIfAborted();
               if(auto&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
               await beforeWrite();
+              if(policy.refreshMarketCap&&price!==undefined){
+                if(!Number.isFinite(price)||price<=0||!Number.isFinite(expectedExit)||expectedExit<=price||
+                   price>(row.ownerCeiling??Infinity))throw Error('INVALID_PRICE');
+                // Publish before PUT. Keep the last confirmed price as the
+                // identity guard until the provider verifies the new one.
+                row.ceiling=Math.max(row.partialPrice,price);
+                row.pendingMarketPrice=price;
+                row.pendingExit=expectedExit;
+                await store.saveActiveResearchPlan(plan);
+              }
               state.pendingWrite=true;
               await store.saveDailySlots(day,state);
               await beforeWrite();
@@ -86,7 +100,15 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
             if(step.disabledSnapshot&&auto===!!plan.automatic&&
                deferOrder(plan,row,'INSUFFICIENT_EXACT_SALES',Date.now(),step.disabledSnapshot))
               step.details.push(`№${row.slot} — после пересчёта проверю утверждённые запасные варианты.`);
-          }else if(Number.isFinite(step.lastPrice)&&step.lastPrice>0)row.partialPrice=step.lastPrice;
+          }else if(Number.isFinite(step.lastPrice)&&step.lastPrice>0){
+            row.partialPrice=step.lastPrice;
+            if(policy.refreshMarketCap&&row.pendingMarketPrice===step.lastPrice){
+              row.ceiling=step.lastPrice;
+              row.expectedExit=row.pendingExit;
+              delete row.pendingMarketPrice;
+              delete row.pendingExit;
+            }
+          }
           if(step.fallbackSnapshot)row.fallbackSnapshot=step.fallbackSnapshot;
           await store.saveActiveResearchPlan(plan);
         }

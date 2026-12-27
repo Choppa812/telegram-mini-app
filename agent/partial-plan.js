@@ -3,6 +3,7 @@
 import {matchesPlan,sameGift} from './apply-status.js';
 import {BUY_MARKETS} from './opportunities.js';
 import {validPartialCoverage} from './fallback-pricing.js';
+import {validPoolEvidence} from './pool-evidence.js';
 import {VALUE_VERSION,giftKey,supportsVenue,venueFlags,sameBuySwitches,knownBuySwitches,buySwitches} from './value-policy.js';
 
 const DAY=86400000;
@@ -68,15 +69,47 @@ function validLimit(r,run){
     !positive(v.exit)||!positive(v.minMargin)||!positive(v.net)||!positive(run.balance)||
     ![v.buyFee,v.sellFee,v.transfer].every(n=>Number.isFinite(n)&&n>=0)||v.buyFee>=1||v.sellFee>=1)return false;
  const cost=r.ceiling*(1+Math.max(.03,v.buyFee))+v.transfer;
- return cost<=run.balance+1e-8&&v.minMargin>=Math.max(1.5,v.exit*(v.crossCheck||v.demand<3?.05:.04))&&
-  v.net+1e-8>=v.minMargin&&v.exit*(1-v.sellFee)-cost+1e-8>=v.minMargin;
+ const liquid=automaticPool(run)&&run.marketBased===true&&r.weekly?.proof?.kind==='liquid';
+ // For a verified liquid quote the percentage applies to purchase cost.
+ // Do not impose a second percentage on the resale price.
+ const threshold=liquid?1.5:Math.max(1.5,v.exit*(v.crossCheck||v.demand<3?.05:.04));
+ const required=liquid?Math.max(v.minMargin,cost*r.weekly.proof.requiredReturn):v.minMargin;
+ return cost<=run.balance+1e-8&&v.minMargin>=threshold&&
+  v.net+1e-8>=required&&v.exit*(1-v.sellFee)-cost+1e-8>=required;
+}
+
+export const automaticPool=run=>run?.poolVersion===1&&run.automatic===true;
+
+// Check each candidate before it can consume a rank, then check the saved
+// rows again on publication. Only the current scan can supply replacements.
+export function eligiblePoolQuote(run,r,now){
+ if(!automaticPool(run)||run.weekly!==true||run.maxPerCollection!==3||
+    !r?.value||r.paperOnly||r.value.paperOnly||r.backdrop!=='Black'||!validName(r.collection)||!validName(r.model)||
+    !positive(r.checkedAt)||r.checkedAt>now||now-r.checkedAt>DAY||
+    (run.startedAt!=null&&r.checkedAt<run.startedAt)||
+    r.history?.complete!==true||r.market?.ok!==true||r.pricing!=='value'||
+    !positive(r.ceiling)||!positive(r.weekly?.cap)||r.ceiling>r.weekly.cap||
+    (run.marketBased===true?r.weekly.proof?.kind!=='liquid'||r.value.mode!=='limit':
+     r.ceiling>(run.approvedCaps?.[giftKey(r)]??Infinity)))return false;
+ const v=r.value;
+ if(!supportsVenue(v.market)||!positive(v.price)||r.ceiling>v.price||
+    !Number.isSafeInteger(v.day)||!Number.isSafeInteger(v.week)||v.day<0||v.day>v.week||
+    (v.mode==='limit'?!validLimit(r,run):v.day<2||v.week<8)||
+    ![v.buyFee,v.sellFee,v.transfer].every(x=>Number.isFinite(x)&&x>=0)||v.buyFee>=1||v.sellFee>=1||
+    !positive(v.exit)||!positive(v.net)||!validPoolEvidence(r))return false;
+ const total=r.ceiling*(1+Math.max(.03,v.buyFee))+v.transfer;
+ return total<=Math.min(run.balance,run.reviewBalance??run.balance)+1e-8&&
+  Math.min(v.exit*(1-v.sellFee)-total,v.net)+1e-8>=Math.max(1.5,v.minMargin??0);
 }
 
 function validateResearch(run,now){
  if(!isPartialResearch(run))throw Error('PARTIAL_RESEARCH_REQUIRED');
  if((run.reserves!==undefined||run.reserveTarget!==undefined)&&
    (run.reserveTarget!==10||run.limitSearch!==true||!Array.isArray(run.reserves)||run.reserves.length>10))throw Error('INVALID_VALUE_TARGET');
- const candidates=[...run.selected,...(run.reserves||[])];
+ const pooled=automaticPool(run);
+ if(run.alternates!==undefined&&(!Array.isArray(run.alternates)||(!pooled&&run.alternates.length))||
+    pooled&&(!Array.isArray(run.alternates)||run.reserveTarget!==10))throw Error('INVALID_VALUE_TARGET');
+ const candidates=[...run.selected,...(run.reserves||[]),...(run.alternates||[])];
  const fresh=t=>Number.isFinite(t)&&t<=now&&now-t<=DAY;
  if(!Number.isFinite(now)||!fresh(run.finishedAt)||candidates.some(r=>!fresh(r?.checkedAt)))
   throw Error('PARTIAL_RESEARCH_EXPIRED');
@@ -84,6 +117,7 @@ function validateResearch(run,now){
  for(const r of candidates){
   if(r.backdrop!=='Black')throw Error('BLACK_ONLY_PLAN_REQUIRED');
   if(r.paperOnly||r.value?.paperOnly)throw Error('PAPER_ONLY');
+  if(pooled&&!eligiblePoolQuote(run,r,now))throw Error('INVALID_VALUE_TARGET');
   if(r.fallbackAllowed&&run.reserveTarget!==10)throw Error('INVALID_VALUE_TARGET');
   if(!validName(r.collection)||!validName(r.model)||!supportsVenue(r.value?.market)||
      !positive(r.ceiling)||!positive(r.value.price)||r.ceiling>r.value.price||
@@ -98,6 +132,7 @@ function validateResearch(run,now){
 export function bidTerms(row){
  return {collection:row.collection,model:row.model,backdrop:'Black',ceiling:row.ceiling,
   ...(row.weekly?{weekly:true,expectedExit:row.value.exit}:{}),
+  ...(row.weekly?.proof?.kind?{proofKind:row.weekly.proof.kind}:{}),
   ...(row.value.mode==='limit'?{limitMode:true,minDay:0,minWeek:3}:{minDay:2,minWeek:8}),
   ...(row.fallbackAllowed===true?{fallbackAllowed:true,...(row.fallbackSnapshot?{fallbackSnapshot:row.fallbackSnapshot}:{})}:{}),
   pricing:'value',venue:row.value.market,allowWatch:row.value.watch===true,
@@ -128,14 +163,14 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
  // reordering. Writes use subscriptionId exclusively.
  const number=new Map(run.slots.map((s,i)=>[s._id,i+1]));
  const active=run.slots.filter(s=>s.portalsAutobuy);
- if(run.reserves?.some(r=>active.some(s=>overlapsPartial(s,r))))throw Error('PARTIAL_DUPLICATE');
+ if([...(run.reserves??[]),...(run.alternates??[])].some(r=>active.some(s=>overlapsPartial(s,r))))throw Error('PARTIAL_DUPLICATE');
  let chill=active.filter(s=>s.collectionName==='Chill Flame').length;
  if(chill>3)throw Error('COLLECTION_LIMIT');
  const rules=activeRules(previous);
  const retained=[],unmanaged=[],matched=[],skipped=[],pending=[];
  for(const slot of active){
   const old=rules.get(slot._id);
-  if(!old||old.partialSkipped===true||old.backdrop!=='Black'||!positive(old.ceiling)||!unfilteredPartial(slot)||
+  if(!old||old.pendingMarketPrice!=null||old.partialSkipped===true||old.backdrop!=='Black'||!positive(old.ceiling)||!unfilteredPartial(slot)||
      !matchesPlan(slot,old)||!knownBuySwitches(slot)||!buySwitches.every(k=>typeof slot[k]==='boolean')||
      old.partial&&(old.partialPrice!==Number(slot.portalsAutobuyMaxPrice)||!sameBuySwitches(slot,old.partialFlags))){
    unmanaged.push(number.get(slot._id));
@@ -184,5 +219,6 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
  }).sort(bySlot);
  return {rows:[...retained,...additions].sort(bySlot),additions,retained,matched,skipped,unmanaged,
   ...(run.reserveTarget===10?{reserves:run.reserves.map(terms)}:{}),
+  ...(automaticPool(run)?{alternates:run.alternates.map(terms)}:{}),
   free:available.length-additions.length};
 }

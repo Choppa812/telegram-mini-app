@@ -68,7 +68,7 @@ export function evidenceRank(v){
  return 0;
 }
 
-function readBooks(target,market,fees,partial){
+export function readBooks(target,market,fees,partial){
  if(market?.ok!==!partial||!matches(market,target)||!Array.isArray(market.rows)||
     market.rows.length!==LISTING_MARKETS.length)return null;
  const required=new Set(LISTING_MARKETS.map(marketName)),books=[];
@@ -99,7 +99,7 @@ function readBooks(target,market,fees,partial){
 // Two distinct gifts must corroborate the ask. A second venue may confirm
 // supply, but never substitutes for sales on the chosen venue. Lower asks
 // everywhere, including Onchain, constrain the exit without raising it.
-function depth(book,books,partial){
+export function depth(book,books,partial){
  if(!book.cost||!book.knownFloor)return false;
  if(!partial&&book.asks.size>=2)return true;
  if(partial&&book.asks.size<2)return false;

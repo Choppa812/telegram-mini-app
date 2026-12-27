@@ -35,6 +35,11 @@ export function observeQuote(run,target,history,now){
   if(giftKey(p)!==giftKey(target)||now-p.at<windowMs||now-p.at>=7*DAY)continue;
   // Remove later sales before de-duplicating physical serial numbers.
   const sold=limitSales(p,history.valueSales,p.at+windowMs,4).filter(s=>s.market===p.market&&s.time>p.at);
+  if(p.marketBased){
+   const exits=sold.filter(s=>s.time<=p.at+3*DAY&&s.price>=p.exit&&s.price<=p.exit*1.25);
+   run.study.scored.push({...p,result:exits.length>=2?'supported':'slow'});
+   continue;
+  }
   const entry=sold.find(s=>s.time<=p.at+DAY&&s.price<=p.bid&&s.price>=p.bid*.5);
   const exits=entry?sold.filter(s=>s.time>entry.time&&s.time>=entry.time+p.delay*3600000&&
    s.time<=entry.time+3*DAY&&s.price>=p.exit&&s.price<=p.exit*1.25):[];
@@ -95,7 +100,8 @@ export async function completeLearning(run,store,now=Date.now()){
    const p={collection:row.collection,model:row.model,backdrop:row.backdrop,market:v.market,
     bid:row.ceiling,exit:v.exit,delay:v.delayHours??0,at:now};
    if(!exact(p)||!Number.isFinite(p.delay)||p.delay<0||p.delay>=72)continue;
-   row.feedback=feedbackFor(p,state.observed,trades,now);
+   if(run.marketBased)p.marketBased=true;
+   row.feedback=feedbackFor(p,state.observed.filter(r=>!!r.marketBased===!!p.marketBased),trades,now);
    if(row.feedback.score)used++;
    if(existing.has(route(p))||pending.length>=300)continue;
    pending.push(p);existing.add(route(p));
@@ -116,12 +122,13 @@ export async function completeLearning(run,store,now=Date.now()){
 export function learningText(state){
  if(!state)return 'Обучение · Black\nПервые прогнозы сохранятся после анализа. Проверка начнётся через 4 дня.';
  const records=state.observed;
- const entered=records.filter(r=>r.result!=='noEntry').length;
+ const entered=records.filter(r=>!r.marketBased&&r.result!=='noEntry').length;
  const sold=records.filter(r=>r.result==='supported').length;
  const date=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(state.last);
  return [`Обучение · ${date} МСК`,
   `Прогнозов на проверке — ${state.pending.length} · проверено — ${records.length}`,
-  `Сделка в лимите за сутки — ${entered} · спрос по цели за 72 ч — ${sold}`,
+  records.some(r=>r.marketBased)?`Повторные продажи по целевой цене за 72 ч — ${sold}`:
+   `Сделка в лимите за сутки — ${entered} · спрос по цели за 72 ч — ${sold}`,
   `Закрытых сделок из журнала — ${state.closed} · скорректировано оценок — ${state.used}`,
   state.missed?`Без полной истории пропущено — ${state.missed}`:null,
   'Рыночные совпадения влияют на порядок отбора. Прибыль учитывается только в журнале.'].filter(Boolean).join('\n');

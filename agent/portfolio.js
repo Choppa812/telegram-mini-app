@@ -4,6 +4,7 @@ import { LISTING_MARKETS, readCrossMarket,deniedBook,isTransientBookError } from
 import { subscriptionBody, writeSubscription } from './trading.js';
 import { competitivePrice } from './competitive.js';
 import {weeklyLimit,provenDemand} from './weekly-pricing.js';
+import {marketQuote} from './market-quote.js';
 import {BUY_MARKETS,marketName} from './opportunities.js';
 import {valuePick,matchesVenue,supportsVenue,venueFlags,buySwitches,sameBuySwitches,knownBuySwitches} from './value-policy.js';
 import {limitPick} from './limit-value.js';
@@ -117,6 +118,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   const backdrop=plan.backdrop||'Black';
   if(backdrop!=='Black')throw new Error('BLACK_ONLY_PLAN_REQUIRED');
   const useValue=plan.pricing==='value';
+  const byMarket=plan.automatic&&plan.weekly&&plan.proofKind==='liquid'&&useValue;
   const limitMode=plan.limitMode===true;
   const fallback=limitMode&&plan.fallbackAllowed===true;
   if(limitMode&&(!useValue||plan.partial!==true||!plan.subscriptionId||plan.minDay!==0||plan.minWeek!==3||
@@ -125,6 +127,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   if((useValue&&!supportsVenue(plan.venue))||(!useValue&&plan.venue))throw Error('INVALID_VALUE_TARGET');
   if(plan.partialSkipped===true)return {slot:slotNumber,changed:false,reason:'PARTIAL_SKIPPED'};
   const activatePartial=plan.partial===true&&allowManualActivation===true&&allowApprovedReplacement===true&&!plan.preserveExisting;
+  if(plan.refreshMarketCap&&(!byMarket||activatePartial||!plan.partial))throw Error('INVALID_VALUE_TARGET');
   const reviewLegacy=plan.reviewLegacy===true&&plan.weekly===true&&plan.partial===true&&!activatePartial;
   if(plan.reviewLegacy&&!reviewLegacy)throw Error('INVALID_VALUE_TARGET');
   if(activatePartial&&!useValue)throw Error('INVALID_VALUE_TARGET');
@@ -195,15 +198,18 @@ export async function applyPortfolioSlot(slotNumber, key, {
       pricingInfo.expectedExit=Math.min(...picks.map(p=>p.value.exit));
       pricingInfo.discount=rule.discount;
     }else{
-      if(reviewLegacy&&!market.rows.some(b=>marketName(b.market)===plan.venue&&b.floor>0))
+      if((reviewLegacy||byMarket&&!activatePartial)&&!market.rows.some(b=>marketName(b.market)===plan.venue&&b.floor>0))
         throw Error('EXACT_MARKET_UNAVAILABLE');
       const pick=fallback?fallbackPick:limitMode?limitPick:valuePick;
-      valued=pick(plan,history,market,{balance,now,marketNow:Date.now(),cap,venue:plan.venue,
+      valued=byMarket?marketQuote(plan,history,market,{balance,now,marketNow:Date.now(),venue:plan.venue,
+        executionCap:plan.refreshMarketCap?(plan.ownerCeiling??Infinity):plan.ceiling})
+        :pick(plan,history,market,{balance,now,marketNow:Date.now(),cap,venue:plan.venue,
         allowWatch:plan.allowWatch===true||reviewLegacy,explain:reason=>{detail=reason;}});
       if(rule?.error)valued={reason:rule.error};
       if(reviewLegacy&&!valued.value&&['DEPTH','LOW_CAP'].includes(detail))
         throw Error('EXACT_MARKET_UNAVAILABLE');
-      if(valued.value&&(plan.automatic||reviewLegacy)&&
+      if(byMarket&&valued.value&&!valued.weekly?.confirmed)throw Error('EXACT_SALES_UNAVAILABLE');
+      if(!byMarket&&valued.value&&(plan.automatic||reviewLegacy)&&
          (!provenDemand(rule,valued.value,valued.ceiling,now)||valued.value.watch&&!plan.allowWatch)){
         if(reviewLegacy&&exitSupported(rule,valued.value,now)){
           reviewCap=Math.min(plan.partialPrice,cap,valued.ceiling);
@@ -297,7 +303,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
   }
   if(plan.weekly&&(!pricingInfo.expectedExit||market.rows.some(r=>Date.now()-r.observedAt>120000)))
     throw Error('TEMPORARY_MARKET_UNAVAILABLE');
-  await beforeWrite({price,slots:latestSlots.data});
+  await beforeWrite({price,slots:latestSlots.data,...(byMarket?{expectedExit:pricingInfo.expectedExit}:{})});
   await writeSubscription(current._id,body,key,fetcher);
   // Retry only the GET of an unchanged old snapshot. A different live
   // order, unexpected venue or uncertain write must never trigger a PUT.

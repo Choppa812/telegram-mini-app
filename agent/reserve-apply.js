@@ -14,10 +14,12 @@ export const missingRead=reason=>['TEMPORARY_MARKET_UNAVAILABLE','EXACT_MARKET_U
  'EXACT_MARKET_EMPTY','EXACT_SALES_UNAVAILABLE'].includes(reason);
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function reservePolicy(run,mapping,token){
+ const pool=run.automatic&&run.marketBased&&run.poolVersion===1;
  const terms={version:1,run:run.id,confirmation:token,expiresAt:approvalDeadline(run),
   ...(run.maxPerCollection===3?{independentModels:true}:{}),
   ...(run.automatic?{automatic:true}:{}),
-  inventory:run.slots.map(s=>s._id).sort(),candidates:mapping.reserves};
+  ...(pool?{poolVersion:1,publicReserves:mapping.reserves.length}:{}),
+  inventory:run.slots.map(s=>s._id).sort(),candidates:pool?[...mapping.reserves,...(mapping.alternates??[])]:mapping.reserves};
  return {terms,hash:digest(terms),used:[],pending:[],serial:0};
 }
 function permitted(plan,now){
@@ -25,8 +27,13 @@ function permitted(plan,now){
  const authorized=t?.automatic?plan?.automatic&&plan.authority==='weekly-v1'&&t.confirmation===plan.authority:
   !plan?.automatic&&!!plan?.approvalToken&&t?.confirmation===plan.approvalToken;
  return !!t&&t.version===1&&plan.partial===true&&t.run===plan.id&&authorized&&
-  t.expiresAt>now&&p.hash===digest(t)&&t.candidates.length<=10&&!p.hold&&!p.cancelled;
+  t.expiresAt>now&&p.hash===digest(t)&&!p.hold&&!p.cancelled&&Array.isArray(t.candidates)&&
+  (t.poolVersion===1?plan.poolVersion===1&&plan.marketBased===true&&t.automatic&&
+   Number.isSafeInteger(t.publicReserves)&&t.publicReserves>=0&&t.publicReserves<=10&&
+   t.candidates.every(r=>r.weekly&&r.automatic&&r.proofKind==='liquid'&&r.backdrop==='Black'&&!r.paperOnly):
+   !plan.marketBased&&t.candidates.length<=10);
 }
+const replaceable=(p,reason)=>weak(reason)||p.terms.poolVersion===1&&reason==='BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE';
 export function sameInventory(plan,slots){
  const ids=plan.reservePolicy.terms.inventory;
  return Array.isArray(slots)&&slots.length===ids.length&&new Set(slots.map(s=>s._id)).size===ids.length&&
@@ -46,7 +53,7 @@ export function deferOrder(plan,row,reason,now,disabledSnapshot){
      JSON.stringify(disabledSnapshot.modelNames)!==JSON.stringify([row.model])||
      JSON.stringify(disabledSnapshot.backdropNames)!=='["Black"]')return false;
  }else if(plan.status!=='applying'||row.preserveExisting||plan.inFlight!=null||
-   !plan.additions.includes(row.subscriptionId)||(!retry&&!weak(reason)))return false;
+   !plan.additions.includes(row.subscriptionId)||(!retry&&!replaceable(p,reason)))return false;
  const original=daily?disabledSnapshot:row.replaces;
  if(!original||original._id!==row.subscriptionId||!isPartialFree(original)||
     p.pending.some(j=>j.id===row.subscriptionId)||(!retry&&!p.terms.candidates.length))return false;
@@ -74,7 +81,7 @@ function choose(plan,job,row,slots){
  }
  for(let i=job.candidate;i<p.terms.candidates.length;i++){
   const candidate=p.terms.candidates[i];
-  if(p.used.includes(i)||candidate.backdrop!=='Black'||!supportsVenue(candidate.venue))continue;
+  if(p.used.includes(i)||p.exhausted?.includes(i)||candidate.backdrop!=='Black'||!supportsVenue(candidate.venue))continue;
   if(slots.filter(s=>s.collectionName===candidate.collection&&s.portalsAutobuy===true).length>=3)continue;
   if(slots.some(s=>s.portalsAutobuy===true&&overlapsPartial(s,candidate)))continue;
   job.candidate=i;
@@ -148,7 +155,10 @@ export async function processReserve(message,{store,key,send,enqueue,apply=apply
       const index=plan.results.findIndex(r=>r.slot===job.slot);
       if(index>=0)plan.results[index]={...result,reserveRank:candidate.reserveRank};
       finish(`Слот №${job.slot} · ${candidate.collection} / ${candidate.model} / Black · ${venueLabel(candidate.venue)} · ${result.price.toFixed(2)} TON × 1. ${job.candidate>=0?'Запасной вариант №'+(job.candidate+1):'Повторная проверка'}. Запись подтверждена через API.`);
-     }else if(weak(result.reason))advance();
+     }else if(replaceable(p,result.reason)){
+      if(p.terms.poolVersion===1&&job.candidate>=0)(p.exhausted??=[]).push(job.candidate);
+      advance();
+     }
      else finish(`Слот №${job.slot} не изменён. Проверьте /applystatus.`);
     }catch(error){
      if(p.pendingWrite){

@@ -73,7 +73,7 @@ test('learning uses future events only, distinct instances and complete windows,
  assert.ok(feedbackFor(samples[0],samples,[],at+5*DAY).score>0);
  assert.ok(feedbackFor(samples[0],samples.map(r=>({...r,result:'slow'})),[],at+5*DAY).score<0);
 });
-async function fixture(manual=false){
+async function fixture(manual=false,prices){
  const at=Date.now(),day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow'}).format(at);
  let run=null,plan={id:'old',status:'completed',rows:[]},memo=null;
  const live=[{_id:'a'.repeat(24),portalsAutobuy:false,portalsAutobuyQuantity:0,...venueFlags(null)}];
@@ -94,7 +94,7 @@ async function fixture(manual=false){
   }
   return {ok:true,status:200,json:async()=>(await accountReader(url.pathname?.endsWith('/user/me')||String(url).endsWith('/user/me')?'/user/me':'slots')).data};
  };
- const h=history(at);
+ const h=history(at,prices);
  const deps={store,accountReader,key:'mock',enqueue:async(_,m)=>queue.push(m),send:async m=>sent.push(m),
   scan:async()=>({catalogTotal:1,startedAt:new Date().toISOString(),collections:[{complete:true,collection:'Card',
    combinations:[{...target,week:h.week,day:h.day,distinctWeek:9,limitEvidence:limitEvidence(target,h.valueSales,at)}]}]}),
@@ -157,6 +157,28 @@ test('an automatic plan cannot be published with stale, invalid or hypothetical 
  for(const bad of [{studyError:true},{automatic:false},{maxPerCollection:5},{scheduledDay:'2010-01-01'},{coverage:[{complete:false}]},{weekly:false}]){
   assert.match(await publishAutomatic({...f.run,...bad},f.deps),/Неполные/);
  }
+});
+test('no prior low bid is required end to end, including a persisted eleventh replacement',async()=>{
+ const f=await fixture(false,Array(9).fill(50));
+ assert.equal(f.run.qualified[0].value.entries,0);
+ assert.equal(f.plan.rows[0].proofKind,'liquid');
+ const plan=f.plan,r=plan.rows[0];
+ const alternatives=Array.from({length:11},(_,i)=>({...r,model:'Reserve '+i}));
+ plan.reservePolicy=reservePolicy(f.run,{reserves:alternatives.slice(0,10),alternates:alternatives.slice(10)},'weekly-v1');
+ assert.equal(deferOrder(plan,r,'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE',Date.now()),true);
+ r.partialSkipped=true;
+ plan.status='completed';f.queue.length=0;
+ await f.deps.store.saveActiveResearchPlan(plan);
+ await scheduleReserve(plan,f.deps.enqueue);
+ let calls=0;
+ while(f.queue.length){
+  await processReserve(f.queue.shift(),{...f.deps,reader:f.deps.accountReader,apply:async(_,key,{portfolio})=>{
+   assert.equal(portfolio[0].model,'Reserve '+calls++);
+   return {changed:false,reason:'NO_VERIFIED_VENUE'};
+  }});
+ }
+ assert.equal(calls,11);assert.deepEqual(f.plan.reservePolicy.pending,[]);
+ assert.equal(f.writes.length,0);
 });
 test('a different reserve model gets its own cap and waits for fresh market proof',async()=>{
  const f=await fixture(),plan=f.plan;
