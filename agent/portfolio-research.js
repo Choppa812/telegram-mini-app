@@ -112,9 +112,11 @@ async function finalizeResearch(run,store,key,accountReader){
  if(hasReserves(run)){
   await completeLearning(run,store);
   if(run.automatic){
-   run.screened=run.qualified.length;
+   run.screened=run.qualified.length+(run.repairBase?.screened??0);
    recordDemand(run);
-   run.qualified=run.qualified.filter(r=>r.weekly?.confirmed);
+   if(run.repairBase)for(const k of Object.keys(run.demandStats))run.demandStats[k]+=run.repairBase.stats[k]??0;
+   const excluded=new Set(run.coverage.filter(c=>c.excludedBlack).map(c=>c.collection));
+   run.qualified=run.qualified.filter(r=>r.weekly?.confirmed&&!excluded.has(r.collection));
   }
   problem=await refreshResearchInventory(run,accountReader,key);
   if(run.automatic&&!problem){
@@ -181,10 +183,16 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    if(previous.valuationVersion!==VALUE_VERSION||Date.now()-previous.startedAt>86400000)return 'Нужна новая подборка. Нажмите «Запустить анализ».';
    if(await store.isPaused?.())return 'Автонастройка на паузе.';
    const preview=previous.automatic&&previous.previewOnly&&previous.weekly;
-   const retryIndices=previous.coverage.flatMap((r,i)=>!r.complete&&(preview||r.error!=='PAGE_LIMIT_REACHED')?[i]:[]);
+   const retryIndices=previous.coverage.flatMap((r,i)=>!r.complete&&!r.excludedBlack&&(preview||r.error!=='PAGE_LIMIT_REACHED')?[i]:[]);
    if(!retryIndices.length)return 'Коллекций с ошибкой чтения нет.';
    const run={...previous,id:randomUUID(),status:'discovering',retryIndices,retryCursor:0,discoveryIndex:retryIndices[0],revisedAt:Date.now()};delete run.finishedAt;
-   if(preview){
+   if(preview&&previous.repriced>0&&previous.demandStats&&!previous.qualified.length&&
+      previous.index===previous.candidates.length&&Date.now()-previous.finishedAt<3600000){
+    run.repairBase={screened:previous.screened,stats:previous.demandStats,at:previous.repairBase?.at??previous.finishedAt};
+    run.catalogReadVersion=1;delete run.discoveryRetry;
+    run.previewOnly=true;run.progressAt=Date.now();await beginLearning(run,store);
+   }else if(preview){
+    delete run.repairBase;
     // Reuse only identities from the earlier screen. Re-read all quotes,
     // never mutate a frozen forecast or treat a repaired preview as a plan.
     const memo=await store.getLearning?.();
@@ -205,7 +213,8 @@ export async function startResearch({store,key,enqueue,send,diversify=false,audi
    delete run.notifiedAt;delete run.reportPartsSent;delete run.partialPreview;
    await store.saveResearchRun(run);await store.releaseCatalogLease(lease);
    await enqueue('catalog-scan',{kind:'research',run:run.id,index:run.index,discoveryIndex:run.discoveryIndex},{idempotencyKey:run.id+':retry:0',retentionSeconds:604800});
-   if(preview)return `Повторная проверка Black · коллекций ${retryIndices.length} · расчётов ${run.repriced}. Без записи.`;
+   if(preview)return run.repairBase?`Сверяю справочник и историю · коллекций ${retryIndices.length}. Без записи.`:
+    `Повторная проверка Black · коллекций ${retryIndices.length} · расчётов ${run.repriced}. Без записи.`;
    return researchText(run);
   }
   if(all){
@@ -371,7 +380,8 @@ async function readCatalogIndex(run,key,scan){
   if(!size||!row?.collection||typeof row.collection!=='string')error='INVALID_CATALOG';
   else if(size!==total||known&&known!==row.collection||
     run.coverage.some((r,i)=>i!==index&&r.collection===row.collection))error='CATALOG_CHANGED';
-  else if(row.complete!==true)error=/^(READ_HTTP_\d{3}|INVALID_ATTRIBUTES|INVALID_HISTORY|UNSORTED_HISTORY|MISSING_SALE_ID|PAGE_LIMIT_REACHED|READ_FAILED)$/.test(row.error)?row.error:'READ_FAILED';
+  else if(row.complete!==true&&!(options.filterLocally&&row.excludedBlack&&row.dictionary>0&&row.hasExactBlack===false&&!row.combinations?.length))
+   error=/^(READ_HTTP_\d{3}|INVALID_ATTRIBUTES|INVALID_HISTORY|UNSORTED_HISTORY|MISSING_SALE_ID|PAGE_LIMIT_REACHED|READ_FAILED)$/.test(row.error)?row.error:'READ_FAILED';
  }
  const collection=known??(error==='CATALOG_CHANGED'||error==='INVALID_CATALOG'?null:row?.collection);
  if(error&&attempt<2&&!['READ_HTTP_401','READ_HTTP_403'].includes(error)){
@@ -384,7 +394,8 @@ async function readCatalogIndex(run,key,scan){
  // No collection list was obtained at all if total is null. Keep the error
  // visible and fail closed, never fabricate a completed single-item catalog.
  return {startedAt:result?.startedAt??new Date().toISOString(),catalogTotal:total,readAttempts:attempt+1,
-  collections:[{collection:collection||'№'+(index+1),missingName:!collection,complete:false,error,combinations:[]}]};
+  collections:[{collection:collection||'№'+(index+1),missingName:!collection,complete:false,error,
+    dictionary:row?.dictionary,hasExactBlack:row?.hasExactBlack,combinations:[]}]};
 }
 
 export async function processResearchStep(message,{store,key,send,enqueue,variantReader=readVariant,marketReader=readCrossMarket,scan=scanCatalog,wait=sleep,supplyReader=readModelSupply,accountReader=readSatellite}){
@@ -437,6 +448,8 @@ export async function processResearchStep(message,{store,key,send,enqueue,varian
     run.discoveryIndex++;run.discoveryTotal=result.catalogTotal;
     if(run.fullCatalog){
      const coverage=result.collections.map(r=>({collection:r.collection,complete:r.complete,error:r.error,observedSales:r.observedSales,date:result.startedAt,
+      ...(r.excludedBlack?{excludedBlack:true}:{}),
+      ...(r.dictionary!==undefined?{dictionary:r.dictionary,hasExactBlack:r.hasExactBlack}:{}),
       ...(result.readAttempts?{attempts:result.readAttempts}:{}),...(r.missingName?{missingName:true}:{}),
       ...(run.limitSearch?{traded:(r.combinations??[]).filter(c=>c.backdrop==='Black').length}:{})}));
      if(run.retryIndices){
@@ -589,16 +602,19 @@ async function sendScheduledResearch(run,store,send,deps){
  if(run.automatic){
   if(run.previewOnly){
    const p=run.partialPreview;
-   const head=`${run.retryIndices?'Досбор':'Проверка'} Black · ${run.coverage.filter(c=>c.complete).length}/${run.discoveryTotal??'?'} коллекций`;
+   const outside=run.coverage.filter(c=>c.excludedBlack);
+   const head=`${run.retryIndices?'Досбор':'Проверка'} Black · ${run.coverage.filter(c=>c.complete).length}/${run.discoveryTotal?run.discoveryTotal-outside.length:'?'} коллекций`;
    const body=p?.error||`Спрос подтверждён · ${run.qualified.length} из ${run.screened} расчётов\nДля свободных слотов · ${p?.additions?.length??0} · резерв ${p?.reserves?.length??0}/10`;
    const top=p?.additions?.slice(0,3).map(a=>{
     const r=run.selected.find(r=>r.collection===a.collection&&r.model===a.model);
     return `${a.collection} / ${a.model} · ${a.ceiling.toFixed(2)} → ~${r.value.exit.toFixed(2)} TON`;
    })??[];
-   const missing=run.coverage.filter(c=>!c.complete);
+   const missing=run.coverage.filter(c=>!c.complete&&!c.excludedBlack);
    const gaps=missing.length?'Нет полной истории · '+missing.slice(0,3).map(c=>c.collection+(/^READ_HTTP_\d{3}$/.test(c.error)?' (HTTP '+c.error.slice(-3)+')':'')).join(', '):null;
    await inspectBackground(store,run);
-   await send([head,gaps,body,demandText(run),...top,'Без записи. Автоподбор по расписанию.'].filter(Boolean).join('\n'));
+   const scoped=outside.length?'Нет фона Black по справочнику · '+outside.slice(0,3).map(c=>c.collection).join(', '):null;
+   const asOf=run.repairBase?'Прежние расчёты · '+new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}).format(run.repairBase.at)+' МСК':null;
+   await send([head,scoped,gaps,asOf,body,demandText(run),...top,'Без записи. Автоподбор по расписанию.'].filter(Boolean).join('\n'));
   }else{
    const reason=await publishAutomatic(run,{store,...deps});
    if(reason&&!await store.isPaused())await send(autoSummary(run,reason));

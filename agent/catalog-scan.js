@@ -4,6 +4,18 @@ import { giftSerial } from './value-strategy.js';
 import { limitEvidence } from './limit-discovery.js';
 
 const BASE='https://gift-satellite.dev/api';
+const normalizedName=s=>typeof s==='string'?s.normalize('NFKC').toLowerCase().replace(/[\s\p{Pd}'’]/gu,''):'';
+// An unsupported filter alone is never evidence that a backdrop is absent.
+// Check the collection's own nonempty dictionary and cross-check its identity.
+function backdropList(collection,detail){
+  if(!normalizedName(collection.name)||normalizedName(collection.name)!==normalizedName(detail?.name)||
+     collection.telegramId!=null&&String(collection.telegramId)!==String(detail?.telegramId)||
+     collection._id!=null&&detail?._id!=null&&detail._id!==collection._id||
+     !Array.isArray(detail?.models)||!detail.models.length||!Array.isArray(detail?.backdrops)||!detail.backdrops.length)return null;
+  const names=detail.backdrops.map(b=>b?.name);
+  if(names.some(n=>typeof n!=='string'||!n.trim())||new Set(names).size!==names.length)return null;
+  return names;
+}
 const summary=rows=>{
   const prices=rows.map(r=>Number(r.normalizedPrice)).sort((a,b)=>a-b);
   return {count:rows.length,q1:prices.length?prices[Math.floor((prices.length-1)*.25)]:null,
@@ -55,12 +67,29 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         row.models=detail.models.map(m=>({name:m.name,day:summary([]),week:summary([])}));
         row.backdrops=detail.backdrops.map(b=>b.name);
       }
+      let dictionary;
+      if(filterLocally&&historyOnly&&backdrop==='Black'){
+        try{dictionary=backdropList(collection,await request('/gift/collection/'+encodeURIComponent(collection.name)));}
+        catch(error){if(['READ_HTTP_401','READ_HTTP_403'].includes(error.message))throw error;}
+        row.dictionary=dictionary?.length??0;
+        row.hasExactBlack=dictionary?dictionary.includes('Black'):null;
+      }
       const sales=[],seen=new Set();let oldest=Infinity;
       for(let page=0;page<maxPages;page++){
         const data=await request('/history/'+encodeURIComponent(collection.name),{page,pageSize:20,sortBy:'date',...(backdrop&&!filterLocally?{backdrops:[backdrop]}:{})});
         if(!Array.isArray(data?.content))throw new Error('INVALID_HISTORY');
         if(filterLocally&&(data.error||data.success===false||data.ok===false||data.content.length>20||
            (data.page?.number!=null&&data.page.number!==page)))throw Error('INVALID_HISTORY');
+        if(filterLocally&&page===0&&row.hasExactBlack===false&&data.content.length>0&&
+           !dictionary.some(n=>n.trim().toLowerCase()==='black')&&
+           data.content.every(s=>s?._id&&Number.isFinite(Date.parse(s.soldAt))&&dictionary.includes(s.backdropName)&&
+             normalizedName(s.collectionName)===normalizedName(collection.name))){
+          // A verified absence is its own result, not a complete sales history.
+          row.excludedBlack=true;row.observedSales=0;break;
+        }
+        // The unfiltered feed may order trades within a page differently.
+        // Page boundaries, IDs and the entire last page remain mandatory.
+        if(filterLocally)data.content.sort((a,b)=>Date.parse(b.soldAt)-Date.parse(a.soldAt));
         const times=data.content.map(s=>Date.parse(s.soldAt));
         if(times.some(t=>!Number.isFinite(t))||times.some((t,i)=>i&&t>times[i-1]))throw new Error('UNSORTED_HISTORY');
         const before=seen.size;
@@ -88,7 +117,8 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         oldest=Math.min(oldest,times.at(-1)??oldest);
         if(filterLocally&&data.content.length===0&&Number(data.page?.totalElements)>page*20)
           throw new Error('INVALID_HISTORY');
-        if((filterLocally?data.content.length===0:data.content.length<20)||oldest<now-7*86400000){row.complete=true;break;}
+        if(filterLocally?(data.content.length===0||times[0]<now-7*86400000):
+           data.content.length<20||oldest<now-7*86400000){row.complete=true;break;}
       }
       for(const model of row.models){const matching=sales.filter(s=>s.modelName===model.name);
         model.week=summary(matching);model.day=summary(matching.filter(s=>Date.parse(s.soldAt)>=now-86400000));}
@@ -104,7 +134,7 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         return result;
       });
       row.observedSales=sales.length;
-      if(!row.complete)row.error='PAGE_LIMIT_REACHED';
+      if(!row.complete&&!row.excludedBlack)row.error='PAGE_LIMIT_REACHED';
     }catch(error){row.complete=false;row.error=/^(READ_HTTP_\d{3}|INVALID_ATTRIBUTES|INVALID_HISTORY|UNSORTED_HISTORY|MISSING_SALE_ID)$/.test(error.message)?error.message:'READ_FAILED';}
     result.collections.push(row);await onCollection(row,result);
   }

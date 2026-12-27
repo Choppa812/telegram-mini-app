@@ -119,3 +119,18 @@ test('local fallback checks a full time window and never uses a non-Black gift',
  const {calls,row}=await read('Card');assert.deepEqual(calls,[0,1]);assert.equal(row.complete,true);assert.equal(row.observedSales,1);
  assert.equal((await read('Other')).row.complete,false);
 });
+test('unsupported Black requires a matching nonempty collection dictionary and consistent sales sample',async()=>{
+ const check=async (names,sold='Grey',name='Card')=>{
+  const data={name,models:[{name:'Ace'}],backdrops:names.map(name=>({name}))};
+  const result=await scanCatalog('unit',{historyOnly:true,limitDiscovery:true,filterLocally:true,backdrop:'Black',pause:async()=>{},
+   fetcher:async(url,params)=>({ok:true,json:async()=>!params.body?(url.pathname.endsWith('collections')?[{name:'Card'}]:data):
+    {content:JSON.parse(params.body).page?[]:[{_id:'a',collectionName:'Card',modelName:'Ace',backdropName:sold,
+      soldAt:new Date(now-3000).toISOString(),normalizedPrice:23}]}})});
+  return result.collections[0];
+ };
+ const excluded=await check(['Grey','Onyx Black']);
+ assert.equal(excluded.excludedBlack,true);assert.equal(excluded.complete,false);assert.equal(excluded.combinations.length,0);
+ for(const params of [[['Grey','Black']],[[]],[['Grey'],'Black'],[['Grey'],'Grey','Other']]){
+  assert.ok(!(await check(...params)).excludedBlack);
+ }
+});

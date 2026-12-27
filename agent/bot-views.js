@@ -22,7 +22,7 @@ function progressText(run){
   const summary=p?.error?'план не прошёл сверку':
    Array.isArray(p?.additions)?`кандидатов ${p.additions.length} · запасных ${p.reserves?.length??0}`:
    run.selected?.length?'расчёт завершён':'нет новых вариантов';
-  const missing=run.coverage?.filter(c=>!c.complete)??[];
+  const missing=run.coverage?.filter(c=>!c.complete&&!c.excludedBlack)??[];
   return `Black · ${dateText(run.finishedAt)} · ${summary}`+
    (missing.length?'\nНеполная история · '+missing.slice(0,3).map(c=>c.collection).join(', '):'');
  }

@@ -87,7 +87,8 @@ export async function publishAutomatic(run,{store,key,enqueue,accountReader=read
     day(now)!==run.scheduledDay||run.studyError||run.retryIndices||
     !valid(run.startedAt)||!valid(run.finishedAt)||run.finishedAt<run.startedAt||run.finishedAt>now||
     now-run.startedAt>3*3600000||!run.coverage.length||run.coverage.length!==run.discoveryTotal||
-    run.coverage.some(c=>c.complete!==true)||run.index!==run.candidates.length)
+    run.coverage.some(c=>c.complete!==true&&!(c.excludedBlack===true&&c.hasExactBlack===false&&c.dictionary>0&&!c.error&&
+      ![...run.selected,...run.reserves].some(r=>r.collection===c.collection)))||run.index!==run.candidates.length)
   return 'Неполные или устаревшие данные. Ставки сохранены.';
  const lease=await store.acquireBidLease();
  if(!lease)throw Error('BID_UPDATE_IN_PROGRESS');

@@ -32,10 +32,11 @@ export async function inspectBackground(store,run,now=Date.now(),log=console.inf
  try{
   const [paper,job,plan]=await Promise.all([store.getPaper(),store.getPaperJob?.(),store.getActiveResearchPlan?.()]);
   const rows=run.coverage??[];
-  const unsettled=rows.filter(c=>!c.complete);
+  const unsettled=rows.filter(c=>!c.complete&&!c.excludedBlack);
   const recent=paper&&paper.lastAt>=run.finishedAt;
   const stats={
    catalog:[count(rows.length),count(unsettled.length)],limited:unsettled.filter(c=>c.error==='PAGE_LIMIT_REACHED').length,
+   excluded:rows.filter(c=>c.excludedBlack).length,attributes:unsettled.slice(0,4).map(c=>[count(c.dictionary),c.hasExactBlack===true?1:c.hasExactBlack===false?0:null]),
    gaps:unsettled.slice(0,5).map(c=>allowedErrors.has(c.error)||/^READ_HTTP_\d{3}$/.test(c.error)?c.error:'other'),vacancies:auditVacancies(run,plan),
    paperTotal:count(paper?.universe?.total),paperComplete:count(paper?.universe?.complete),
    examined:count(run.candidates?.length),screened:count(run.screened),eligible:count(run.qualified?.length),
