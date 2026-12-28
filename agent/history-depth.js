@@ -24,7 +24,7 @@ function independentDays(rows){
 
 export function historyDepthEvidence(target,history,{now=Date.now(),venue,exit}={}){
  const market=marketName(venue),historyDays=history?.historyDays;
- const allMarkets=market==='all';
+ const allMarkets=market==='all4';
  if(target?.backdrop!=='Black'||!key(target.collection)||typeof target.model!=='string'||!target.model.trim()||
     !allMarkets&&(!supportsVenue(market)||target.venue!=null&&marketName(target.venue)!==market)||
     !Number.isSafeInteger(now)||now<=0||!Number.isFinite(exit)||exit<=0||

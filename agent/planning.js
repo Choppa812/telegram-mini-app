@@ -1,6 +1,6 @@
 import { readSatellite } from './satellite.js';
 import { fetchReadWithRetry } from './read-retry.js';
-import { buyVenueStatus, matchesVenue, threeSwitchesOn, venueLabel } from './value-policy.js';
+import { buyVenueStatus, fourSwitchesOn, knownBuySwitches, matchesVenue, threeSwitchesOn, venueLabel } from './value-policy.js';
 
 const BASE = 'https://gift-satellite.dev/api';
 
@@ -11,7 +11,8 @@ export async function readPositions(key, fetcher=fetch) {
     const {markets,summary}=buyVenueStatus(s);
     return {name:s.subscriptionName??'',collection:s.collectionName,models:s.modelNames??[],backdrops:s.backdropNames??[],
       active:s.portalsAutobuy===true,maxPrice:s.portalsAutobuyMaxPrice,quantity:s.portalsAutobuyQuantity,
-      markets,marketSummary:summary,allMarkets:matchesVenue(s,'all'),threeOn:threeSwitchesOn(s)};
+      markets,marketSummary:summary,allMarkets:matchesVenue(s,'all4'),threeOn:threeSwitchesOn(s),
+      fourOn:fourSwitchesOn(s),unexpectedSwitches:!knownBuySwitches(s)};
   });
   return {ok:true,balance:profile.data?.tonBalance??null,limit:profile.data?.subscriptionLimit??null,
     autobuyEnabled:profile.data?.isAutobuyEnabled??null,rows,writesPerformed:0};
@@ -22,9 +23,12 @@ export function positionsText(result, filter='') {
   const f=n=>Number.isFinite(n)?n.toFixed(2):'—';
   const rows=result.rows.map((s,i)=>({s,i})).filter(({s})=>!filter||s.collection?.toLowerCase().includes(filter.toLowerCase()));
   const active=rows.filter(({s})=>s.active);
+  const unexpected=active.filter(({s})=>s.unexpectedSwitches);
+  const legacy=active.filter(({s})=>s.threeOn&&!s.fourOn&&!s.unexpectedSwitches);
   return [`Gift Satellite — текущие слоты. Баланс ${f(result.balance)} TON. Слотов ${result.rows.length}/${result.limit??'?'}, глобальный автобай ${result.autobuyEnabled===null?'?':result.autobuyEnabled?'вкл':'выкл'}.`,
-    ...(active.length?[`Во включённых слотах выбраны все три площадки (${venueLabel('all')}) — ${active.filter(({s})=>s.threeOn).length}/${active.length}. Лимит и количество общие для площадок одного слота.`]:[]),
-    ...(active.some(({s})=>s.threeOn&&!s.allMarkets)?[`Дополнительные настройки · №${active.filter(({s})=>s.threeOn&&!s.allMarkets).map(({i})=>i+1).join(', ')}. Автоматическую перезапись исключил.`]:[]),
+    ...(active.length?[`Во включённых слотах подтверждены все четыре площадки (${venueLabel('all4')}) — ${active.filter(({s})=>s.allMarkets).length}/${active.length}. Лимит и количество общие для площадок одного слота. Лимит включает комиссию покупки и доставку.`]:[]),
+    ...(legacy.length?[`Подтверждены только три площадки (${venueLabel('all')}) · №${legacy.map(({i})=>i+1).join(', ')}.`]:[]),
+    ...(unexpected.length?[`Дополнительные настройки · №${unexpected.map(({i})=>i+1).join(', ')}. Нужна сверка.`]:[]),
     ...rows.map(({s,i})=>{
       const models=s.models.length===1?s.models[0]:!s.models.length?'любые модели':filter?s.models.join(', '):`моделей — ${s.models.length}`;
       return `${i+1}. ${s.collection||'пустой слот'} / ${models} / ${s.backdrops.join(', ')||'любой фон'} · ${s.active?'автобай':'без автобая'} ${f(s.maxPrice)} TON × ${s.quantity??'?'} [${s.marketSummary??s.markets.join(', ')}]`;
@@ -67,6 +71,7 @@ export function blackModelsText(result){
 
 export function modelMarketsText(result){
   if(!result?.ok)return `Продажи Black по площадкам недоступны: HTTP ${result?.status??'?'}. Слоты не менялись.`;
-  const parts=markets=>Object.entries(markets||{}).sort((a,b)=>b[1]-a[1]).map(([market,count])=>`${market} ${count}`).join(', ')||'площадка не указана';
+  const parts=markets=>Object.entries(markets||{}).sort((a,b)=>b[1]-a[1]).map(([market,count])=>
+    `${market.toLowerCase()==='onchain'?venueLabel('onchain'):market} ${count}`).join(', ')||'площадка не указана';
   return [`Gift Satellite — продажи ${result.collection} Black по площадкам за 24 ч: ${result.total}${result.complete?'':'+'}.`, `Всего: ${parts(result.markets)}.`, ...result.rows.slice(0,8).map(row=>`${row.model}: ${row.count}, ${parts(row.markets)}`), 'Слоты не менялись.'].join('\n');
 }

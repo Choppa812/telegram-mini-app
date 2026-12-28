@@ -25,8 +25,9 @@ test('one quote uses recurring exits across venues even when no individual venue
  const b=books({mrkt:[ask(11,55)],onchain:[ask(12,56)]});
  const q=quote(h,b);
  assert.ok(validPoolEvidence(q));
- assert.equal(q.value.market,'all');
- assert.equal(q.weekly.proof.market,'all');
+ assert.equal(q.value.market,'all4');
+ assert.equal(q.weekly.proof.market,'all4');
+ assert.equal(q.value.allIn,true);
  assert.deepEqual([q.value.week,q.value.routeWeek,q.value.demand,q.weekly.median,q.ceiling],[3,3,2,50,45]);
  assert.deepEqual(quote(h,b,{venue:'tg'}),q);
  assert.equal(quote(h,b,{allMarkets:false}).value,undefined);
@@ -86,21 +87,56 @@ test('the cheapest Onchain listing constrains the exit and bid, an expensive out
  assert.equal(high.value.askCount,3);
 });
 
-test('worst costs and delay include empty purchase books, never a watch-only venue',()=>{
- const fees={telegram:{buyFee:.06},mrkt:{transfer:.8,delayHours:50},portals:{sellFee:.05},
-   onchain:{blocked:true,transfer:1000}};
+test('all four purchase venues contribute to costs and delay, even without current listings',()=>{
+ const fees={telegram:{buyFee:.06},mrkt:{transfer:.8},portals:{sellFee:.05},onchain:{delayHours:50}};
  const q=quote(undefined,undefined,{fees,balance:44});
  assert.ok(validPoolEvidence(q));
  const v=q.value;
  assert.deepEqual([v.buyFee,v.sellFee,v.transfer,v.delayHours],[.06,.05,.8,50]);
- assert.equal(q.ceiling,40.75);
- const total=q.ceiling*1.06+.8;
- assert.ok(total<=44&&v.exit*.95-total>=Math.max(1.5,v.requiredReturn*total));
+ assert.equal(q.ceiling,44);
+ assert.equal(v.itemPrice,40.75);
+ assert.equal(v.net,v.exit*.95-44);
+ assert.equal(v.roi,v.net/44);
+ assert.ok(v.itemPrice*1.06+.8<=44&&(v.itemPrice+.01)*1.06+.8>44);
+ assert.ok(v.net>=Math.max(1.5,v.requiredReturn*q.ceiling));
  assert.equal(quote(undefined,undefined,{executionCap:42.999}).ceiling,42.99);
  assert.equal(quote(undefined,undefined,{balance:10}).value,undefined);
- for(const bad of [null,{blocked:true},{delayHours:72},{sellFee:1},{transfer:-1},{buyFee:NaN}]){
-  assert.equal(quote(undefined,undefined,{fees:{mrkt:bad}}).reason,'UNKNOWN_ROUTE_COSTS');
+ for(const name of ['telegram','mrkt','portals','onchain'])
+  for(const bad of [null,{blocked:true},{delayHours:72},{sellFee:1},{transfer:-1},{buyFee:NaN}])
+   assert.equal(quote(undefined,undefined,{fees:{[name]:bad}}).reason,'UNKNOWN_ROUTE_COSTS');
+});
+
+test('discount, minimum profit and ROI are enforced on the displayed total, with service and delivery included once',()=>{
+ for(const [count,floor,sellFee,discount,requiredReturn] of [
+    [8,20,.02,.08,.03],[8,100,.06,.08,.03],[5,50,.08,.10,.05],[8,50,.15,.15,.07]]){
+  const h=history(week.slice(0,count).map(s=>({...s,normalizedPrice:floor})));
+  const b=books({mrkt:[ask(11,floor),ask(12,floor)],onchain:discount===.15?[ask(13,100),ask(14,150)]:[]});
+  const fees={onchain:{buyFee:.04,sellFee,transfer:.25}};
+  const q=quote(h,b,{fees,balance:150});
+  assert.ok(validPoolEvidence(q));
+  assert.equal(q.weekly.discount,discount);
+  assert.equal(q.value.requiredReturn,requiredReturn);
+  const proceeds=q.value.exit*(1-sellFee);
+  const max=Math.min(floor*(1-discount),proceeds-1.5,proceeds/(1+requiredReturn));
+  assert.equal(q.ceiling,Math.floor((max+1e-10)*100)/100);
+  assert.equal(q.value.net,proceeds-q.ceiling);
+  assert.ok(q.value.net>=Math.max(1.5,q.ceiling*requiredReturn)-1e-8);
+  assert.ok(q.value.itemPrice*1.04+.25<=q.ceiling+1e-8);
  }
+});
+
+test('historical entries use the lot price and the single-purchase budget uses the full limit',()=>{
+ const h=history([...week.slice(0,6),sale(7,85,'tg',44.66),sale(8,109,'onchain',45)]);
+ const q=quote(h,books(),{balance:46});
+ assert.equal(q.ceiling,46);
+ assert.equal(q.value.itemPrice,44.66);
+ assert.equal(q.value.entries,1);
+ const low=history(week.map(s=>({...s,normalizedPrice:40})));
+ const b=books({tg:[ask(11,40),ask(12,40)]});
+ const limited=quote(low,b,{balance:35.65});
+ assert.equal(limited.ceiling,35.65);
+ assert.equal(limited.value.itemPrice,34.61);
+ assert.equal(quote(low,b,{fees:{onchain:{transfer:50}}}).value,undefined);
 });
 
 test('aggregate 14 and 30 day history rejects a decline even when each venue has too little prior data',()=>{
@@ -132,11 +168,29 @@ test('stored all-market proofs require pooled sales, verified supply, matching c
  const q=JSON.parse(JSON.stringify(quote()));
  assert.ok(validPoolEvidence(q));
  for(const override of [{routeWeek:3},{coverage:3},{competition:1},{askCount:1},{askMedian:40},{askSpread:-1},
-    {buyFee:.01},{delayHours:72},{transfer:3},{requiredReturn:.07},{net:999}]){
+    {buyFee:.01},{delayHours:72},{transfer:3},{requiredReturn:.07},{net:999},{net:q.value.net-1},
+    {allIn:false},{itemPrice:46},{market:'all'}]){
   assert.equal(validPoolEvidence({...q,value:{...q.value,...override}}),false);
  }
  const legacy={...q,value:{...q.value,hits72:2,entries:2},weekly:{...q.weekly,proof:null}};
  assert.equal(validPoolEvidence(legacy),false);
  q.weekly.proof.market='mrkt';
  assert.equal(validPoolEvidence(q),false);
+});
+
+test('a saved three-market item-price proof cannot be relabelled as a four-market total',()=>{
+ const previous=quote();
+ const v=previous.value,p=previous.weekly.proof;
+ v.market=p.market='all';
+ delete v.allIn;
+ delete v.itemPrice;
+ const total=v.price*(1+v.buyFee)+v.transfer;
+ v.net=v.exit*(1-v.sellFee)-total;
+ v.roi=v.net/total;
+ assert.ok(validPoolEvidence(previous));
+ v.market=p.market='all4';
+ assert.equal(validPoolEvidence(previous),false);
+ v.allIn=true;
+ v.itemPrice=44.66;
+ assert.equal(validPoolEvidence(previous),false);
 });

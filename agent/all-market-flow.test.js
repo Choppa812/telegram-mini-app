@@ -25,7 +25,7 @@ test('catalog and feedback can find recurring demand split across four sources',
  assert.equal(limitCandidates(row,100,now,{},true).length,1);
  assert.equal(limitCandidates(row,100,now,{mrkt:{blocked:true}},true).length,0);
  assert.equal(limitCandidates(row,100,now,{},false).length,0);
- const run={study:{due:[{...t,marketBased:true,market:'all',exit:49,at:now-96*3600000}],scored:[]}};
+ const run={study:{due:[{...t,marketBased:true,market:'all4',exit:49,at:now-96*3600000}],scored:[]}};
  observeQuote(run,t,{ok:true,complete:true,historyDays:7,valueSales:items},now);
  assert.equal(run.study.scored[0].result,'supported');
 });
@@ -35,12 +35,12 @@ test('one application per controlled slot in a 32-slot account; readbacks includ
   _id:String(i+1).padStart(24,'0'),collectionName:'Gift '+Math.floor(i/3),
   modelNames:['Model '+i],backdropNames:['Black'],portalsAutobuy:true,
   portalsAutobuyMaxPrice:40,portalsAutobuyQuantity:1,
-  ...venueFlags([0,29].includes(i)?'all':i%2?'portals':'mrkt'),autobuyTonnel:true
+  ...venueFlags([0,29].includes(i)?'all4':'all'),autobuyTonnel:true,autobuyOnchain:[0,29].includes(i)
  }));
  const manual=structuredClone([live[0],live[29]]);
  let plan={id:'before',status:'completed',partial:true,automatic:true,rows:live.flatMap((s,i)=>{
   if(i===0||i===29)return [];
-  const venue=i%2?'portals':'mrkt';
+  const venue='all';
   return [{slot:i+1,subscriptionId:s._id,collection:s.collectionName,model:s.modelNames[0],backdrop:'Black',
    venue,partialFlags:venueFlags(venue),partial:true,pricing:'value',partialPrice:40,ceiling:40,
    automatic:i%2===0,weekly:true,preserveExisting:i%2!==0}];
@@ -58,11 +58,11 @@ test('one application per controlled slot in a 32-slot account; readbacks includ
    const s=live.find(s=>url.pathname.endsWith('/'+s._id));
    assert.ok(s&&!writes.has(s._id));
    const rule=plan.rows.find(r=>r.subscriptionId===s._id);
-   assert.equal(rule.pendingVenue,'all');
+   assert.equal(rule.pendingVenue,'all4');
    assert.equal(rule.partialPrice,40);
    assert.equal(state.pendingWrite,true);
    const body=JSON.parse(opts.body);
-   assert.ok(matchesVenue(body,'all'));
+   assert.ok(matchesVenue(body,'all4'));
    assert.equal(body.portalsAutobuyMaxPrice,rule.pendingMarketPrice);
    assert.equal(body.portalsAutobuyQuantity,1);
    Object.assign(s,body,{autobuyTonnel:true});
@@ -85,9 +85,9 @@ test('one application per controlled slot in a 32-slot account; readbacks includ
  for(let i=0;i<30;i++)await tick(jobs.shift());
  assert.equal(jobs.length,0);
  assert.equal(writes.size,30);
- assert.equal(plan.rows.filter(r=>matchesPlan(live[r.slot-1],r)&&r.venue==='all').length,30);
- assert.ok(live.every(s=>matchesVenue(s,'all')&&s.portalsAutobuy&&s.portalsAutobuyQuantity===1));
+ assert.equal(plan.rows.filter(r=>matchesPlan(live[r.slot-1],r)&&r.venue==='all4').length,30);
+ assert.ok(live.every(s=>matchesVenue(s,'all4')&&s.portalsAutobuy&&s.portalsAutobuyQuantity===1));
  assert.deepEqual([live[0],live[29]],manual);
  assert.equal(sent.length,1);
- assert.match(sent[0],/включено 32\/32 · на всех трёх площадках 32/);
+ assert.match(sent[0],/включено 32\/32 · на всех четырёх площадках 32/);
 });

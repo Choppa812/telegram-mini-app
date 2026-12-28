@@ -1,4 +1,5 @@
-import { BUY_FEE, BUY_MARKETS, marketName } from './opportunities.js';
+import { BUY_FEE, marketName } from './opportunities.js';
+import {ALL_BUY_MARKETS as BUY_MARKETS,venueCosts} from './value-policy.js';
 import { readSatellite } from './satellite.js';
 
 export async function captureMarketObservation({store,runId,slotId,market,key,reader=readSatellite}) {
@@ -16,9 +17,17 @@ export async function captureMarketObservation({store,runId,slotId,market,key,re
   const enabled = profile.data.isAutobuyEnabled===true && slot.portalsAutobuy===true && Number(slot.portalsAutobuyQuantity)>0;
   const markets = market.rows.filter(row => slot[BUY_MARKETS[marketName(row.market)]]===true);
   if (!markets.length) return null;
+  const fees=store.allMarkets?venueCosts():{};
+  const reason=(row,item)=>{
+    const fee=fees[marketName(row.market)];
+    const delivered=item.price*(1+Math.max(BUY_FEE,fee?.buyFee??0))+(fee?.transfer??0);
+    if(!enabled||fee?.blocked)return 'inactive';
+    if((store.allMarkets?delivered:item.price)>limit+1e-8)return 'limit';
+    return delivered>balance+1e-8?'balance':'eligible';
+  };
   const observations = markets.flatMap(row => (row.listings||[]).slice(0,3).map(item => ({
     market:marketName(row.market), observedAt:row.observedAt, slug:item.slug??null, price:item.price,
-    reason:!enabled?'inactive':item.price>limit?'limit':item.price*(1+BUY_FEE)>balance+1e-8?'balance':'eligible',
+    reason:reason(row,item),
   })));
   const snapshot = {slotId,collection:market.collection,model:market.model,backdrop:market.backdrop,accountAt:Date.now(),
     balance,limit,enabled,markets:markets.map(row=>marketName(row.market)),

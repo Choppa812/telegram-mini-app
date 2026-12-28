@@ -121,9 +121,9 @@ export async function applyPortfolioSlot(slotNumber, key, {
   // Guard the stored venue against the actual subscription on BOTH reads.
   // Only a new all-market quote or an authorised daily migration can set
   // the target switches. Queue parameters never specify an execution venue.
-  const allMarkets=plan.venue==='all'||plan.expandMarkets===true;
-  const bidVenue=allMarkets?'all':plan.venue;
-  const byMarket=(plan.automatic||plan.venue==='all')&&plan.weekly&&plan.proofKind==='liquid'&&useValue;
+  const allMarkets=plan.venue==='all4'||plan.expandMarkets===true;
+  const bidVenue=allMarkets?'all4':plan.venue;
+  const byMarket=(plan.automatic||plan.venue==='all4')&&plan.weekly&&plan.proofKind==='liquid'&&useValue;
   const limitMode=plan.limitMode===true;
   const fallback=limitMode&&plan.fallbackAllowed===true;
   if(limitMode&&(!useValue||plan.partial!==true||!plan.subscriptionId||plan.minDay!==0||plan.minWeek!==3||
@@ -217,7 +217,7 @@ export async function applyPortfolioSlot(slotNumber, key, {
       if(reviewLegacy&&!valued.value&&['DEPTH','LOW_CAP'].includes(detail))
         throw Error('EXACT_MARKET_UNAVAILABLE');
       if(byMarket&&valued.value&&!valued.weekly?.confirmed)throw Error('EXACT_SALES_UNAVAILABLE');
-      if(allMarkets&&valued.value&&(valued.value.market!=='all'||valued.weekly.proof?.market!=='all'||valued.value.coverage!==4))
+      if(allMarkets&&valued.value&&(valued.value.allIn!==true||valued.value.market!=='all4'||valued.weekly.proof?.market!=='all4'||valued.value.coverage!==4))
         throw Error('EXACT_MARKET_UNAVAILABLE');
       if(!byMarket&&valued.value&&(plan.automatic||reviewLegacy)&&
          (!provenDemand(rule,valued.value,valued.ceiling,now)||valued.value.watch&&!plan.allowWatch)){
@@ -255,7 +255,8 @@ export async function applyPortfolioSlot(slotNumber, key, {
     if(excess&&latest.data.filter(s=>s.portalsAutobuy&&s.collectionName===plan.collection).length<=3)
       return {slot:slotNumber,changed:false,reason:'ALREADY_SET'};
     const body=subscriptionBody(current,{models:current.modelNames||[]},current.portalsAutobuyMaxPrice);
-    Object.assign(body,{backdropNames:current.backdropNames||[],portalsAutobuy:false,portalsAutobuyQuantity:0,autobuyTg:false,autobuyPortals:false,autobuyTonnel:false,autobuyMrkt:false});
+    Object.assign(body,{backdropNames:current.backdropNames||[],portalsAutobuy:false,portalsAutobuyQuantity:0,autobuyTg:false,autobuyPortals:false,autobuyTonnel:false,autobuyMrkt:false,
+      ...(current.autobuyOnchain!==undefined||plan.venue==='all4'?{autobuyOnchain:false}:{})});
     await beforeWrite();
     await writeSubscription(slot._id,body,key,fetcher);
     await pause(600);
@@ -293,7 +294,10 @@ export async function applyPortfolioSlot(slotNumber, key, {
      Math.abs(Number(current.portalsAutobuyMaxPrice)-Number(slot.portalsAutobuyMaxPrice))>.001||
      (approvedReplacement&&!replacementAllowed(current)))throw new Error('SLOT_CHANGED_DURING_ANALYSIS');
   if(!Number.isFinite(balance))throw new Error('INVALID_BALANCE');
-  if(balance<price*(1+Math.max(.03,valued?.value.buyFee??0))+(valued?.value.transfer??0))return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
+  // Gift Satellite's current limit is the delivered total. The quote
+  // already reserves fees and delivery when estimating the lot price.
+  const debit=allMarkets?price:price*(1+Math.max(.03,valued?.value.buyFee??0))+(valued?.value.transfer??0);
+  if(balance<debit)return {slot:slotNumber,changed:false,reason:'BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE'};
   const body=subscriptionBody(current,{models:[plan.model]},price);
   if(plan.partial!==true||activatePartial)body.subscriptionName=`${plan.collection} / ${plan.model} / ${backdrop}`;
   Object.assign(body,{collectionName:plan.collection,
@@ -361,7 +365,7 @@ export async function applyPortfolio(key, options={}) {
       }
       else {
         result.lastPrice=row.price;
-        if(row.venue==='all')result.lastVenue='all';
+        if(row.venue==='all4')result.lastVenue='all4';
       }
     }
     result.details.push(row.changed

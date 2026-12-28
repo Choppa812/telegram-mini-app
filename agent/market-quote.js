@@ -4,7 +4,7 @@ import {allMarketCosts,readBooks,depth} from './limit-value.js';
 import {venueCosts} from './value-policy.js';
 import {weeklyLimit} from './weekly-pricing.js';
 import {historyDepthEvidence} from './history-depth.js';
-import {liquidReturn} from './pool-evidence.js';
+import {itemPriceForLimit,liquidReturn} from './pool-evidence.js';
 
 const hour=3600000;
 const down=x=>Math.floor((x+1e-10)*100)/100;
@@ -31,7 +31,7 @@ export function marketQuote(target,history,market,{now=Date.now(),marketNow=Date
   const cost=allMarketCosts(fees);
   if(!cost)return {reason:'UNKNOWN_ROUTE_COSTS'};
   if(rule.competition<2)return {reason:'NO_VERIFIED_VENUE'};
-  routes.push({name:'all',cost,competition:rule.competition,local:week});
+  routes.push({name:'all4',cost,competition:rule.competition,local:week});
  }else{
   const books=readBooks(target,market,fees,null);
   if(!books)return {reason:'EXACT_MARKET_UNAVAILABLE'};
@@ -71,11 +71,15 @@ export function marketQuote(target,history,market,{now=Date.now(),marketNow=Date
   const requiredReturn=liquidReturn(rule.discount,week.length,local.length,days,recentExits);
   const buyFee=Math.max(.03,cost.buyFee);
   const proceeds=exit*(1-cost.sellFee),minMargin=1.5;
-  // The target return is measured against all-in cost, including transfer.
+  // The four-market subscription accepts the total payable, including
+  // service and delivery. Convert to an item price only for entry evidence.
+  // Legacy single-market plans still specify an item price.
   const maxCost=Math.min(balance,proceeds/(1+requiredReturn),proceeds-minMargin);
-  const price=down(Math.min(executionCap,rule.cap,rule.floor-.5,(maxCost-cost.transfer)/(1+buyFee)));
-  const total=price*(1+buyFee)+cost.transfer,net=proceeds-total;
-  if(!positive(price)||price<.75*fair||total>balance+1e-8||net+1e-8<Math.max(minMargin,total*requiredReturn))continue;
+  const maxPrice=pooled?maxCost:(maxCost-cost.transfer)/(1+buyFee);
+  const price=down(Math.min(executionCap,rule.cap,rule.floor-.5,maxPrice));
+  const itemPrice=pooled?itemPriceForLimit(price,cost):price;
+  const total=pooled?price:price*(1+buyFee)+cost.transfer,net=proceeds-total;
+  if(!positive(itemPrice)||itemPrice<.75*fair||total>balance+1e-8||net+1e-8<Math.max(minMargin,total*requiredReturn))continue;
   const score=Math.log2(1+local.length)*4+2*days+recentExits*2+Math.min(exits.length,8)-
     rule.spread*8+(deep?.score??0);
   const proof={kind:'liquid',confirmed:true,market:name,price,exit,volume:week.length,days,
@@ -83,8 +87,8 @@ export function marketQuote(target,history,market,{now=Date.now(),marketNow=Date
   const value={mode:'limit',watch:true,...cost,buyFee,market:name,price,exit,net,minMargin,
    fair,median7,historyDays:history.historyDays,day:dayCount,week:week.length,routeWeek:local.length,
    demand:exits.length,score,spread:rule.spread,competition,crossCheck:competition<2,
-   ...(pooled?{askCount:rule.askCount,askMedian:rule.askMedian,askQ1:rule.askQ1,askSpread:rule.askSpread}:{}),
-   entries:local.filter(s=>s.price<=price).length,requiredReturn,roi:net/total,coverage:4,
+   ...(pooled?{allIn:true,itemPrice,askCount:rule.askCount,askMedian:rule.askMedian,askQ1:rule.askQ1,askSpread:rule.askSpread}:{}),
+   entries:local.filter(s=>s.price<=itemPrice).length,requiredReturn,roi:net/total,coverage:4,
    ...(deep?{depthScore:deep.score,median14:deep.median14,median30:deep.median30}:{})};
   const weekly={discount:rule.discount,median:rule.median,cap:rule.cap,floor:rule.floor,confirmed:true,proof};
   offers.push({ceiling:price,value,weekly});

@@ -4,12 +4,13 @@ import { readVariant } from './variants.js';
 import { splitTelegramText } from './portfolio-research.js';
 import { LISTING_MARKETS, readCrossMarket } from './cross.js';
 import { competitivePrice } from './competitive.js';
-import { BUY_FEE, BUY_MARKETS, marketName, compareBids } from './opportunities.js';
+import { BUY_FEE, marketName, compareBids } from './opportunities.js';
+import {ALL_BUY_MARKETS as BUY_MARKETS,venueCosts} from './value-policy.js';
 import { captureMarketObservation, observationText } from './market-observations.js';
 
 const DAY = 86400000;
 
-export function countBuyChances(sales,{now,markets,limit,balance}) {
+export function countBuyChances(sales,{now,markets,limit,balance,allIn=false,fees={}}) {
  const day = {market:0,underLimit:0,affordable:0}, week = {...day};
  const seen = new Set();
  let min = null;
@@ -20,11 +21,13 @@ export function countBuyChances(sales,{now,markets,limit,balance}) {
   if(sale._id&&seen.has(sale._id))continue;
   if(sale._id)seen.add(sale._id);
   min=min===null?price:Math.min(min,price);
+  const cost=fees[marketName(sale.market)];
+  const total=price*(1+Math.max(BUY_FEE,cost?.buyFee??0))+(cost?.transfer??0);
   for(const totals of date>=now-DAY?[day,week]:[week]){
    totals.market++;
-   if(price>limit)continue;
+   if((allIn?total:price)>limit+1e-8||cost?.blocked)continue;
    totals.underLimit++;
-   if(price*(1+BUY_FEE)<=balance+1e-8) totals.affordable++;
+   if(total<=balance+1e-8) totals.affordable++;
   }
  }
  return {day,week,min};
@@ -127,7 +130,8 @@ export async function processBuyChances(message,{store,key,send,enqueue,readSale
     catch { result=null; }
     if(result?.ok){
      row.complete=result.complete;
-     row.count=countBuyChances(result.sales,{now:run.startedAt,markets:slot.markets,limit:slot.limit,balance:run.balance});
+     row.count=countBuyChances(result.sales,{now:run.startedAt,markets:slot.markets,limit:slot.limit,balance:run.balance,
+      allIn:store.allMarkets===true,fees:store.allMarkets?venueCosts():{}});
     }
     if(slot.id&&store.saveMarketObservation){
      try {
@@ -138,7 +142,7 @@ export async function processBuyChances(message,{store,key,send,enqueue,readSale
         result.day.q1>=result.week.q1*.5&&result.week.q1>=result.week.median*.5;
       if(observed?.enabled&&observed.marketsChecked===observed.markets.length&&market.ok&&market.rows.length===LISTING_MARKETS.length&&floors.length&&stableHistory){
        const cap=competitivePrice({ceiling:observed.balance/(1+BUY_FEE),day:result.day.q1,week:result.week.q1,floor:Math.min(...floors)});
-       if(observed.markets.length===slot.markets.length&&observed.markets.every(market=>slot.markets.includes(market))&&observed.limit===slot.limit){
+       if(!store.allMarkets&&observed.markets.length===slot.markets.length&&observed.markets.every(market=>slot.markets.includes(market))&&observed.limit===slot.limit){
         row.comparison=compareBids(result.sales,{now:run.startedAt,markets:observed.markets,balance:observed.balance,current:slot.limit,cap,history:result,market});
        }
       }

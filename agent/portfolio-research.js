@@ -796,9 +796,10 @@ export function researchDetails(run,page){
    const label=index<run.selected.length?String(index+1):'Запасной '+(index-run.selected.length+1);
    if(r.weekly?.proof?.kind==='liquid'){
     const v=r.value;
-    return [`${label}. ${r.collection} / ${r.model} / Black · ${v.market==='all'?'Telegram + Portals + MRKT':v.market}`,
-     ...(v.market==='all'?[`Предложений ${v.askCount} · медиана ${fixed(v.askMedian)} TON · учтён Onchain`]:[]),
+    return [`${label}. ${r.collection} / ${r.model} / Black · ${v.market==='all4'?'Telegram + Portals + MRKT + Marketapp':v.market}`,
+     ...(v.market==='all4'?[`Предложений ${v.askCount} · медиана ${fixed(v.askMedian)} TON · 4 площадки`]:[]),
      `Медиана ${fixed(r.weekly.median)} TON · сделок 24 ч / 7 дн. — ${v.day} / ${v.week}`,
+     ...(v.market==='all4'?[`Лот до ~${fixed(v.itemPrice)} TON · комиссия и доставка входят в лимит`]:[]),
      `Покупка до ${fixed(r.ceiling)} → продажа ~${fixed(v.exit)} TON · спрос по цели ${v.demand} за неделю`,
      `После расчётных расходов +${fixed(v.net)} TON (${(100*v.roi).toFixed(1)}%) · цель от ${Math.round(100*v.requiredReturn)}%`,
      `Gift Satellite · ${r.market.rows.map(m=>m.market+' '+fixed(m.floor)).join(', ')}`].join('\n');

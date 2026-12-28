@@ -138,7 +138,7 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
   if(plan.index===message.index){
    const row=plan.partial?plan.rows.find(r=>r.subscriptionId===plan.additions[plan.index]):plan.rows[plan.index];
    if(!row||plan.partial&&(!row.partial||row.preserveExisting||row.partialSkipped))throw Error('INVALID_APPLICATION_TARGET');
-   if(((plan.allMarkets||store.allMarkets)&&row.venue!=='all')||(row.venue==='all'&&!plan.allMarkets))
+   if(((plan.allMarkets||store.allMarkets)&&row.venue!=='all4')||(row.venue==='all4'&&!plan.allMarkets))
     throw Error('INVALID_APPLICATION_TARGET');
    if(plan.automatic&&(!row.automatic||!row.weekly||row.backdrop!=='Black'||!plan.reservePolicy?.terms?.automatic))throw Error('INVALID_APPLICATION_TARGET');
    if(plan.marketBased&&(!plan.automatic||plan.poolVersion!==1||row.proofKind!=='liquid'||row.refreshMarketCap))
@@ -205,7 +205,7 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
     if(plan.automatic){
      const updates=plan.rows.filter(r=>!r.preserveExisting&&!r.partialSkipped);
      if(!await store.isPaused())await send([`Автоподбор Black · выставлено ${updates.length}/${target}`,
-      plan.allMarkets?'Одна покупка на слот · Telegram, Portals и MRKT':null,
+      plan.allMarkets?'Одна покупка на слот · Telegram, Portals, MRKT и Marketapp':null,
       `С планом совпало · ${active??'нет ответа API'} · резерв ${plan.reservePolicy.terms.publicReserves??plan.reservePolicy.terms.candidates.length}`,
       updates.length?'Покупка → ориентир продажи, TON':null,
       ...updates.slice(0,8).map(r=>`№${r.slot} ${r.collection} / ${r.model} · ${r.partialPrice.toFixed(2)} → ~${r.expectedExit.toFixed(2)}`),

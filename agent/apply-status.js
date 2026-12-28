@@ -55,13 +55,19 @@ export async function applyStatus({store,key,reader=readSatellite}){
   throw Error('ACCOUNT_READ_FAILED');
  }
  const actual=new Map(response.data.map(s=>[s._id,s])),results=new Map((plan.results||[]).map(r=>[r.slot,r]));
- let active=0,chill=0,allVerified=0;const lines=[],different=[],off=[];
- const allPlanned=plan.rows.filter(r=>r.venue==='all').length;
+ let active=0,chill=0;const lines=[],different=[],off=[];
+ const planned={all:0,all4:0},verified={all:0,all4:0};
  const enabledSlots=response.data.filter(s=>s.portalsAutobuy===true);
+ const fourEnabled=enabledSlots.filter(s=>s.portalsAutobuyQuantity===1&&Number.isFinite(Number(s.portalsAutobuyMaxPrice))&&
+  Number(s.portalsAutobuyMaxPrice)>0&&matchesVenue(s,'all4')).length;
  const plannedIds=new Set(plan.rows.map(r=>r.subscriptionId));
  for(const r of plan.rows){
   const s=actual.get(r.subscriptionId),enabled=matchesPlan(s,r);
-  if(enabled){active++;if(r.collection==='Chill Flame')chill++;if(r.venue==='all')allVerified++;}
+  if(r.venue==='all'||r.venue==='all4'){
+   planned[r.venue]++;
+   if(enabled)verified[r.venue]++;
+  }
+  if(enabled){active++;if(r.collection==='Chill Flame')chill++;}
   else if(s?.portalsAutobuy===true)different.push(r.slot);
   else if(s?.portalsAutobuy===false)off.push(r.slot);
   const result=results.get(r.slot);
@@ -70,7 +76,8 @@ export async function applyStatus({store,key,reader=readSatellite}){
   const detail=!s?'слот отсутствует в API':enabled?amount:s.portalsAutobuy===true
    ?`отличается от плана. Включено ${s.collectionName} / ${s.modelNames?.join(', ')||'любая модель'} / ${s.backdropNames?.join(', ')||'любой фон'}, ${amount}${sameGift(s,r)&&price>r.ceiling?' (выше потолка '+r.ceiling+' TON)':''}`
    :reasons[result?.reason]||'не включён';
-  const expected=r.venue?' · '+(enabled?'':'план — ')+(r.venue==='all'?'все три площадки':venueLabel(r.venue)):'';
+  const label=r.venue==='all4'?'все четыре площадки':r.venue==='all'?'три площадки':venueLabel(r.venue);
+  const expected=r.venue?' · '+(enabled?'':'план — ')+label:'';
   const observed=!enabled&&s?.portalsAutobuy===true&&r.venue?' · площадки по API — '+buyVenueStatus(s).summary:'';
   lines.push(`${r.slot}. ${r.collection} / ${r.model}${expected} — ${detail}${observed}`);
  }
@@ -83,8 +90,11 @@ export async function applyStatus({store,key,reader=readSatellite}){
  return [plan.partial?`Применение частичного плана ${status}. Обработано новых ставок ${plan.index}/${plan.additions.length}. Сохранено прежних в плане — ${plan.retained}.`:
   `Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
   `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
-  ...(allPlanned?[`Единый лимит для ${venueLabel('all')} — API подтвердил ${allVerified}/${allPlanned} ставок. На каждый такой слот предусмотрена одна покупка.`,
-   'Onchain используется для анализа продаж и предложений. Автопокупка там недоступна.']:[]),
+  ...(enabledSlots.length&&extra.length&&(fourEnabled||planned.all4)?
+   [`По всему аккаунту на всех четырёх площадках включено ${fourEnabled}/${enabledSlots.length} ставок с количеством 1.`]:[]),
+  ...(planned.all4?[`Единый лимит для ${venueLabel('all4')} — API подтвердил ${verified.all4}/${planned.all4} ставок.`,
+   'На каждый такой слот предусмотрена одна покупка. Лимит включает комиссию покупки и доставку.']:[]),
+  ...(planned.all?[`Прежний план на три площадки (${venueLabel('all')}) — API подтвердил ${verified.all}/${planned.all} ставок.`]:[]),
   ...(excess.length?['Свыше трёх моделей · '+excess.map(([name,n])=>name+' '+n).join(', ')]:[]),
   ...(policy?[`Запасных в плане — ${policy.terms.publicReserves??policy.terms.candidates.length}. Использовано — ${policy.used.length}.`,
    ...(policy.hold?[`Слот №${policy.hold.slot} требует сверки. Повторная запись заблокирована.`]:

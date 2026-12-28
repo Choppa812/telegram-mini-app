@@ -29,8 +29,8 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
  const plan=await store.getActiveResearchPlan();
  const row=plan?.rows?.find(r=>r.slot===slot);
  const weekly=row?.weekly||await store.isAutopilotEnabled?.();
- const byMarket=row?.venue==='all'||store.marketBased&&await store.isAutopilotEnabled?.();
- const allMarkets=row?.venue==='all'||!!(byMarket&&store.allMarkets);
+ const byMarket=row?.venue==='all4'||store.marketBased&&await store.isAutopilotEnabled?.();
+ const allMarkets=row?.venue==='all4'||!!(byMarket&&store.allMarkets);
  if(plan?.status!=='completed'||!plan.partial||!row?.partialSkipped||row.pricing!=='value'||
    !supportsBidVenue(row.venue)||row.backdrop!=='Black'||(!weekly&&(row.preserveExisting||!plan.additions?.includes(row.subscriptionId))))
   return 'Для проверки укажите пропущенный слот завершённого частичного плана. /applystatus — список.';
@@ -44,7 +44,7 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
  const {collection,model,backdrop,venue,ceiling:cap}=row;
  const history=await historyReader(collection,model,backdrop,key,{maxPages:36,excludeRetiredMarkets:true,valueHistory:true,now});
  if(!history?.ok||!history.complete)throw Error('EXACT_SALES_UNAVAILABLE');
- const lines=[`№${slot} · ${collection} / ${model} / Black · ${venueLabel(allMarkets?'all':venue)} · прежний лимит ${cap.toFixed(2)} TON.`,
+ const lines=[`№${slot} · ${collection} / ${model} / Black · ${venueLabel(allMarkets?'all4':venue)} · прежний лимит ${cap.toFixed(2)} TON.`,
   `Продажи за 24 часа и неделю — ${history.day.count} и ${history.week.count}.`];
  if(byMarket&&history.week.count<3){
   lines.push('Нужно минимум три разных проданных экземпляра за неделю.');
@@ -56,7 +56,7 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
   const rule=weekly?weeklyLimit(row,history,market,Date.now(),allMarkets):null;
   if(rule?.error)return [...lines,'Не хватает свежих рыночных данных. Проверка без записи.'].join('\n');
   let detail;
-  const pick=byMarket?marketQuote(allMarkets?{...row,venue:'all'}:row,history,market,{balance,now,allMarkets,...(allMarkets?{}:{venue})}):
+  const pick=byMarket?marketQuote(allMarkets?{...row,venue:'all4'}:row,history,market,{balance,now,allMarkets,...(allMarkets?{}:{venue})}):
    (fallback?fallbackPick:row.limitMode?limitPick:valuePick)(row,history,market,{balance,now,marketNow:Date.now(),cap:Math.min(cap,rule?.cap??Infinity),venue,
     allowWatch:row.allowWatch===true,explain:reason=>{detail=reason;}});
   if(allMarkets){

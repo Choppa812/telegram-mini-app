@@ -2,8 +2,9 @@ import {applyPortfolio, BASE_PORTFOLIO, loadPortfolio} from './portfolio.js';
 import {dailyReport} from './control.js';
 import {createHash} from 'node:crypto';
 import {deferOrder,scheduleReserve} from './reserve-apply.js';
-import {buySwitches,matchesVenue,knownBuySwitches,venueFlags,threeSwitchesOn} from './value-policy.js';
+import {buySwitches,matchesVenue,knownBuySwitches,venueFlags,fourSwitchesOn} from './value-policy.js';
 import {readSatellite} from './satellite.js';
+import {matchesPlan} from './apply-status.js';
 
 const dayOf = date => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
 
@@ -15,7 +16,7 @@ function dailyPolicy(row,auto){
      !knownBuySwitches(row.partialFlags)||!buySwitches.every(flag=>typeof row.partialFlags[flag]==='boolean')||
      !buySwitches.some(flag=>row.partialFlags[flag])||
      (row.pricing==='value'?!matchesVenue(row.partialFlags,row.venue):!!row.venue||row.automatic))return null;
-  return {...row,weekly:true,automatic:true,trimExcess:auto,reviewLegacy:!row.automatic&&row.venue!=='all'};
+  return {...row,weekly:true,automatic:true,trimExcess:auto,reviewLegacy:!row.automatic&&row.venue!=='all4'};
 }
 
 // An unfinished addition must never be treated as an approved live row.
@@ -49,6 +50,29 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         await store.saveDailySlots(day,state);
       }
       onProgress(state);
+      // Stop an interrupted rollout before the next PUT. A provider might
+      // accept the price but ignore a new switch. Resolve the saved intent
+      // by reading the actual subscription; a mismatch stays on hold.
+      const pending=rows.find(r=>r.pendingVenue==='all4');
+      if(pending){
+        const result=await reader('/user/subscriptions',{},key,'token');
+        const data=result?.ok&&Array.isArray(result.data)?result.data.filter(s=>s._id===pending.subscriptionId):[];
+        const live=data.length===1?data[0]:null;
+        if(!live||!Number.isFinite(pending.pendingMarketPrice)||
+           !matchesPlan(live,{...pending,partialPrice:pending.pendingMarketPrice,venue:'all4',partialFlags:venueFlags('all4')})){
+          return {...state,status:'blocked',details:[`Не подтверждены все четыре площадки в слоте №${pending.slot}. Повторная запись остановлена. /positions`]};
+        }
+        Object.assign(pending,{partialPrice:pending.pendingMarketPrice,ceiling:pending.pendingMarketPrice,
+          expectedExit:pending.pendingExit,venue:'all4',allIn:true,partialFlags:venueFlags('all4'),
+          proofKind:'liquid',weekly:true,limitMode:true,allowWatch:true,minDay:0,minWeek:3});
+        for(const k of ['pendingVenue','pendingMarketPrice','pendingExit','fallbackAllowed','fallbackSnapshot'])delete pending[k];
+        await store.saveActiveResearchPlan(plan);
+        if(state.pendingWrite&&rows[state.index]===pending){
+          state.pendingWrite=false;
+          state.checked++;state.changed++;state.index++;
+          await store.saveDailySlots(day,state);
+        }
+      }
       if(state.index<rows.length && message?.inventory===inventory && message.index===state.index){
         const row=rows[state.index];
         const auto=!!await store.isAutopilotEnabled?.();
@@ -58,7 +82,7 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         if(auto&&store.marketBased&&policy?.pricing==='value'&&policy.venue){
           Object.assign(policy,{proofKind:'liquid',reviewLegacy:false,refreshMarketCap:true,
             limitMode:true,minDay:0,minWeek:3,allowWatch:true});
-          if(store.allMarkets&&policy.venue!=='all')policy.expandMarkets=true;
+          if(store.allMarkets&&policy.venue!=='all4')policy.expandMarkets=true;
         }
         const uncertain=Boolean(state.pendingWrite||row.pendingMarketPrice!=null);
         let step;
@@ -80,9 +104,9 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
                 row.ceiling=Math.max(row.partialPrice,price);
                 row.pendingMarketPrice=price;
                 row.pendingExit=expectedExit;
-                if(policy.expandMarkets||row.venue==='all'){
-                  if(venue!=='all')throw Error('INVALID_VALUE_TARGET');
-                  row.pendingVenue='all';
+                if(policy.expandMarkets||row.venue==='all4'){
+                  if(venue!=='all4')throw Error('INVALID_VALUE_TARGET');
+                  row.pendingVenue='all4';
                 }
                 await store.saveActiveResearchPlan(plan);
               }
@@ -108,9 +132,9 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
           }else if(Number.isFinite(step.lastPrice)&&step.lastPrice>0){
             row.partialPrice=step.lastPrice;
             if(policy.refreshMarketCap&&row.pendingMarketPrice===step.lastPrice){
-              if(row.pendingVenue==='all'){
-                if(step.lastVenue!=='all')throw Error('PORTFOLIO_WRITE_NOT_VERIFIED');
-                Object.assign(row,{venue:'all',partialFlags:venueFlags('all'),proofKind:'liquid',
+              if(row.pendingVenue==='all4'){
+                if(step.lastVenue!=='all4')throw Error('PORTFOLIO_WRITE_NOT_VERIFIED');
+                Object.assign(row,{venue:'all4',allIn:true,partialFlags:venueFlags('all4'),proofKind:'liquid',
                   weekly:true,limitMode:true,allowWatch:true,minDay:0,minWeek:3});
                 delete row.pendingVenue;
                 delete row.fallbackAllowed;
@@ -137,15 +161,15 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         const details=state.details.slice(-9);
         if(store.allMarkets&&await store.isAutopilotEnabled?.()&&!await store.isPaused()){
           // Re-read the whole account, including orders outside our plan.
-          // Only count verified single-item subscriptions on the three buy venues.
+          // Only count verified single-item subscriptions on the four buy venues.
           try{
             const result=await reader('/user/subscriptions',{},key,'token');
             if(!result?.ok||!Array.isArray(result.data))throw Error('ACCOUNT_READ_FAILED');
             const live=result.data.filter(s=>s.portalsAutobuy===true);
-            const joint=live.filter(s=>s.portalsAutobuyQuantity===1&&Number(s.portalsAutobuyMaxPrice)>0&&threeSwitchesOn(s));
-            const summary={active:live.length,all:joint.length,total:result.data.length,extra:joint.filter(s=>!matchesVenue(s,'all')).length};
+            const joint=live.filter(s=>s.portalsAutobuyQuantity===1&&Number(s.portalsAutobuyMaxPrice)>0&&fourSwitchesOn(s));
+            const summary={active:live.length,all:joint.length,total:result.data.length,extra:joint.filter(s=>!matchesVenue(s,'all4')).length};
             console.info('Black venue verification '+JSON.stringify(summary));
-            details.push(`По API включено ${summary.active}/${summary.total} · на всех трёх площадках ${summary.all}`);
+            details.push(`По API включено ${summary.active}/${summary.total} · на всех четырёх площадках ${summary.all}`);
           }catch{details.push('Сбой итоговой сверки площадок. Проверьте /positions.');}
         }
         if(blocked)details.push('Проверены только ранее подтверждённые слоты. Остальные не изменялись. /applystatus — сверка.');

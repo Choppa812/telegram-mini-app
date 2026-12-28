@@ -3,8 +3,8 @@
 // Trading locks, pause, live orders and all confirmed plans remain shared.
 import {pendingReserves} from './automatic.js';
 import {checkDailySlots} from './daily-slots.js';
-const tag='all-markets-20261228';
-const start=Date.parse('2026-12-28T05:00:00Z');
+const tag='marketapp-20261228';
+const start=Date.parse('2026-12-28T06:00:00Z');
 const hour=3600000;
 const scopedKinds=['daily-slots','after-daily-research','research'];
 export function reviewContext(context,message,now=Date.now()){

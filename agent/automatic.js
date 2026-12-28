@@ -130,7 +130,8 @@ export async function publishAutomatic(run,{store,key,enqueue,accountReader=read
   try{mapping=checkedPartial(run,subs.data,old,now);}
   catch{return 'Настройки изменились. Ставки сохранены.';}
   if(!same(summarizePartial(mapping),run.partialPreview)||mapping.additions.some(a=>!allowed.includes(a.subscriptionId))||
-    [...mapping.additions,...mapping.reserves,...(mapping.alternates??[])].some(r=>!r.weekly||!r.automatic||r.backdrop!=='Black'||r.ceiling*1.03>balance+1e-8))
+    [...mapping.additions,...mapping.reserves,...(mapping.alternates??[])].some(r=>!r.weekly||!r.automatic||r.backdrop!=='Black'||
+     (run.allMarkets?(r.venue!=='all4'||r.allIn!==true||r.ceiling>balance+1e-8):r.ceiling*1.03>balance+1e-8)))
     return 'Состав или баланс изменился. Новых ставок нет.';
   if(!mapping.additions.length&&!mapping.retained.length)return 'Нет слотов для автоматического управления.';
   const plan={id:run.id,status:mapping.additions.length?'applying':'completed',automatic:true,

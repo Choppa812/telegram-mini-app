@@ -1,9 +1,9 @@
 // Additional proposals for owner approval. Evaluate raw, exact observations
 // again on the selected venue before applying the approved limit.
 import { LISTING_MARKETS } from './cross.js';
-import { BUY_FEE, BUY_MARKETS, marketName } from './opportunities.js';
+import { BUY_FEE, marketName } from './opportunities.js';
 import { costs, giftSerial, subsequentDemand } from './value-strategy.js';
-import { supportsVenue, venueCosts } from './value-policy.js';
+import { ALL_BUY_MARKETS, supportsVenue, venueCosts } from './value-policy.js';
 
 const HOUR=3600000, DAY=24*HOUR;
 const observedMarkets=new Set(LISTING_MARKETS.map(marketName));
@@ -82,7 +82,7 @@ export function evidenceRank(v){
 // venues. A blocked or invalid route cannot be silently omitted.
 export function allMarketCosts(fees=venueCosts()){
  if(!fees||typeof fees!=='object'||Array.isArray(fees))return null;
- const routes=Object.keys(BUY_MARKETS).map(name=>costs(name==='telegram'&&fees[name]===undefined?fees.tg:fees[name]));
+ const routes=Object.keys(ALL_BUY_MARKETS).map(name=>costs(name==='telegram'&&fees[name]===undefined?fees.tg:fees[name]));
  if(routes.some(cost=>!cost))return null;
  const maximum=field=>Math.max(...routes.map(cost=>cost[field]));
  return {buyFee:Math.max(BUY_FEE,maximum('buyFee')),sellFee:maximum('sellFee'),

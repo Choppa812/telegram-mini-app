@@ -18,7 +18,7 @@ export const BLACK_PLAN = [
 ];
 
 export function subscriptionBody(slot, plan, price) {
-  const keys = ['subscriptionName','collectionName','numberPattern','portalsNotifyMaxPrice','notifyTg','notifyPortals','notifyTonnel','notifyMrkt','notifyGetgems','portalsAutobuy','portalsAutobuyQuantity','autobuyTg','autobuyPortals','autobuyTonnel','autobuyMrkt','forwardToChat','forwardToTopic'];
+  const keys = ['subscriptionName','collectionName','numberPattern','portalsNotifyMaxPrice','notifyTg','notifyPortals','notifyTonnel','notifyMrkt','notifyGetgems','notifyOnchain','portalsAutobuy','portalsAutobuyQuantity','autobuyTg','autobuyPortals','autobuyTonnel','autobuyMrkt','autobuyOnchain','forwardToChat','forwardToTopic'];
   const body = Object.fromEntries(keys.filter(key => slot[key] !== undefined).map(key => [key,slot[key]]));
   if(typeof body.numberPattern!=='string'||!/^[A-Za-z0-9]{1,6}$/.test(body.numberPattern))delete body.numberPattern;
   for(const optional of ['forwardToChat','forwardToTopic'])if(body[optional]===''||body[optional]===null)delete body[optional];
@@ -105,7 +105,7 @@ export async function applyBlackPlan(key, {beforeWrite, onProgress=()=>{}, fetch
   }
   async function disable(slot, reason) {
     const body=subscriptionBody(slot,{models:slot.modelNames||[]},slot.portalsAutobuyMaxPrice);
-    Object.assign(body,{portalsAutobuy:false,portalsAutobuyQuantity:0,autobuyTg:false,autobuyPortals:false,autobuyTonnel:false,autobuyMrkt:false});
+    Object.assign(body,{portalsAutobuy:false,portalsAutobuyQuantity:0,autobuyTg:false,autobuyPortals:false,autobuyTonnel:false,autobuyMrkt:false,autobuyOnchain:false});
     await verifyBudgetBeforeWrite(slot,body);
     await beforeWrite();
     await writeSubscription(slot._id,body,key,fetcher);

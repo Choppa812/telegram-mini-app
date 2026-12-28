@@ -16,7 +16,7 @@ export const byEvidence=(a,b)=>
 function affordable(row,balance){
  const {buyFee,transfer}=row.value;
  return Number.isFinite(buyFee)&&buyFee>=0&&buyFee<1&&Number.isFinite(transfer)&&transfer>=0&&
-  row.ceiling*(1+Math.max(.03,buyFee))+transfer<=balance+1e-8;
+  (row.value.market==='all4'&&row.value.allIn===true?row.ceiling:row.ceiling*(1+Math.max(.03,buyFee))+transfer)<=balance+1e-8;
 }
 
 // Never let an unusually low ceiling or an isolated cheap sale masquerade
@@ -26,7 +26,7 @@ function credibleQuote(row,marketBased){
  const {value:v,ceiling}=row;
  if(!Number.isFinite(v.exit)||v.exit<=0||!Number.isFinite(v.sellFee)||v.sellFee<0||v.sellFee>=1||
     !Number.isFinite(v.net)||!Number.isFinite(v.price))return false;
- const net=v.exit*(1-v.sellFee)-v.transfer-ceiling*(1+v.buyFee);
+ const net=v.exit*(1-v.sellFee)-(v.market==='all4'&&v.allIn===true?ceiling:v.transfer+ceiling*(1+v.buyFee));
  if(!(Math.min(net,v.net)+1e-8>=Math.max(1.5,v.minMargin??0)))return false;
  if(v.exit>v.fair+1e-8||v.exit>v.median7+1e-8)return false;
  return ceiling>=.75*v.exit||(!marketBased&&(v.repeated30===true||v.entries>=2&&v.hits72>=2));
@@ -85,7 +85,7 @@ export function selectWithReserves(run,now=Date.now()){
  const available=Math.min(run.balance,run.reviewBalance??run.balance);
  const compare=marketBased?compareMarket:compareProposals;
  const ranked=run.qualified.filter(r=>r?.value&&!r.paperOnly&&!r.value.paperOnly&&
-   r.backdrop==='Black'&&supportsBidVenue(r.value.market)&&!!run.allMarkets===(r.value.market==='all')&&Number.isFinite(r.ceiling)&&
+   r.backdrop==='Black'&&supportsBidVenue(r.value.market)&&!!run.allMarkets===(r.value.market==='all4')&&Number.isFinite(r.ceiling)&&
    r.ceiling>0&&r.ceiling<=r.value.price&&affordable(r,available)&&credibleQuote(r,marketBased)&&
    (!pooled||eligiblePoolQuote(run,r,now))).sort(compare);
  for(const r of ranked){
@@ -96,7 +96,7 @@ export function selectWithReserves(run,now=Date.now()){
   if(conflicts.length){
    const [s]=conflicts;
    if(conflicts.length===1&&unfilteredPartial(s)&&matchesPlan(s,r)&&
-      (r.value.market==='all'?matchesVenue(s,'all'):s[BUY_MARKETS[r.value.market]]===true))
+      (r.value.market==='all4'?matchesVenue(s,'all4'):s[BUY_MARKETS[r.value.market]]===true))
     matched.push(r);
    continue;
   }

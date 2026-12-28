@@ -5,36 +5,44 @@ import { fetchReadWithRetry } from './read-retry.js';
 
 export const VALUE_VERSION=5;
 export const giftKey=row=>JSON.stringify([row.collection,row.model,row.backdrop]);
-// "all" is a single subscription with one price, never a source of sales or quotes.
+// The old "all" approval covered three markets. Only "all4" includes Marketapp.
+// Neither scope is an exchange or a source of trades.
+export const ALL_BUY_MARKETS=Object.freeze({...BUY_MARKETS,onchain:'autobuyOnchain'});
 export const supportsVenue=venue=>typeof venue==='string'&&Object.hasOwn(BUY_MARKETS,venue);
-export const supportsBidVenue=venue=>venue==='all'||supportsVenue(venue);
-export const venueLabel=market=>market==='all'?'Telegram, Portals и MRKT':
+export const supportsBidVenue=venue=>venue==='all4'||venue==='all'||supportsVenue(venue);
+export const venueLabel=market=>market==='all4'?'Telegram, Portals, MRKT и Marketapp (Onchain)':
+ market==='all'?'Telegram, Portals и MRKT':market==='onchain'?'Marketapp (Onchain)':
  supportsVenue(market)?{telegram:'Telegram',portals:'Portals',mrkt:'MRKT'}[market]:'—';
 export const venueFlags=venue=>({
- ...Object.fromEntries(Object.entries(BUY_MARKETS).map(([name,key])=>[key,venue==='all'||venue===name])),
+ ...Object.fromEntries(Object.entries(BUY_MARKETS).map(([name,key])=>[key,venue==='all4'||venue==='all'||venue===name])),
+ ...(venue==='all4'?{autobuyOnchain:true}:{}),
  autobuyTonnel:false,
 });
-// The provider still echoes autobuyTonnel=true on subscriptions after
-// Tonnel closed. The current buy form exposes only these three switches.
-// Onchain is a quote/notification source. Never infer a buy permission.
+// Only the original three fields are mandatory on legacy snapshots. An
+// absent Onchain flag can never verify an enabled Marketapp subscription.
+// A boolean Tonnel echo is immaterial, but unrecognised switches block writes.
 export const buySwitches=Object.freeze(Object.values(BUY_MARKETS));
+export const allBuySwitches=Object.freeze(Object.values(ALL_BUY_MARKETS));
 export function knownBuySwitches(slot){
  return !!slot&&Object.keys(slot).every(k=>!/^autobuy/i.test(k)||buySwitches.includes(k)||
-   (k==='autobuyTonnel'?typeof slot[k]==='boolean':slot[k]===false));
+   k==='autobuyTonnel'&&typeof slot[k]==='boolean'||
+   k==='autobuyOnchain'&&(slot[k]===undefined||typeof slot[k]==='boolean'));
 }
 export const sameBuySwitches=(slot,flags)=>knownBuySwitches(slot)&&knownBuySwitches(flags)&&
+ (slot.autobuyOnchain===true)===(flags.autobuyOnchain===true)&&
  buySwitches.every(k=>typeof flags[k]==='boolean'&&slot[k]===flags[k]);
 export const matchesVenue=(s,venue)=>supportsBidVenue(venue)&&sameBuySwitches(s,venueFlags(venue));
-// Display the three explicit booleans independently of any extra fields.
+// Display the explicit booleans independently of any extra fields.
 // This is not a write guard. Never use it to adopt or update a subscription.
 export const threeSwitchesOn=slot=>buySwitches.every(k=>slot?.[k]===true);
+export const fourSwitchesOn=slot=>allBuySwitches.every(k=>slot?.[k]===true);
 const extraSwitches=slot=>Object.keys(slot).filter(k=>/^autobuy[a-z]{1,24}$/i.test(k)&&
- !buySwitches.includes(k)&&(k==='autobuyTonnel'?typeof slot[k]!=='boolean':slot[k]!==false))
- .slice(0,3).map(k=>k+(slot[k]===true?' включён':slot[k]==null?' без значения':' нестандартный тип'));
+ !allBuySwitches.includes(k)&&(k!=='autobuyTonnel'||typeof slot[k]!=='boolean'))
+ .slice(0,3).map(k=>k+(slot[k]===true?' включён':slot[k]===false?' выключен':slot[k]==null?' без значения':' нестандартный тип'));
 
 export function buyVenueStatus(slot){
  const markets=[],missing=[];
- for(const [name,key] of Object.entries(BUY_MARKETS)){
+ for(const [name,key] of Object.entries(ALL_BUY_MARKETS)){
   if(slot[key]===true)markets.push(venueLabel(name));
   else if(slot[key]!==false)missing.push(venueLabel(name));
  }
@@ -47,7 +55,7 @@ export function buyVenueStatus(slot){
 export function venueCosts(raw=process.env.VALUE_MARKET_FEES) {
  const override=raw?JSON.parse(raw):{};
  const result={};
- for(const market of Object.keys(BUY_MARKETS)){
+ for(const market of Object.keys(ALL_BUY_MARKETS)){
   const row=override[market];
   if(!row)continue;
   for(const field of ['buyFee','sellFee','transfer','delayHours']){
@@ -112,12 +120,14 @@ export function selectValue(rows,count){
  return out;
 }
 export function valueLabel(v){
- if(v.market==='all')return venueLabel(v.market)+' · единый лимит';
+ if(v.market==='all'||v.market==='all4')return venueLabel(v.market)+' · единый лимит';
  return `${venueLabel(v.market)} · ${v.mode==='limit'?'реже · ':''}${v.watch?'резерв':'есть последующий спрос'}`;
 }
 export function valueDetail(v){
- if(v.market==='all')return [
+ if(v.market==='all'||v.market==='all4')return [
   `${valueLabel(v)} ${v.price.toFixed(2)} TON × 1.`,
+  ...(v.allIn===true?['Комиссия покупки и доставка уже включены в лимит.'+
+   (Number.isFinite(v.itemPrice)?` Расчётная цена самого подарка — до ${v.itemPrice.toFixed(2)} TON.`:'')]:[]),
   `Всего продано разных экземпляров за сутки — ${v.day}, за неделю — ${v.week}.`,
   ...(Number.isFinite(v.median7)&&Number.isSafeInteger(v.askCount)&&Number.isFinite(v.askMedian)?
    [`Медиана продаж за неделю ${v.median7.toFixed(2)} TON. В продаже разных экземпляров — ${v.askCount}, медиана предложений ${v.askMedian.toFixed(2)} TON.`]:[]),

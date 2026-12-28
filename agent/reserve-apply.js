@@ -29,7 +29,7 @@ function permitted(plan,now){
   !plan?.automatic&&!!plan?.approvalToken&&t?.confirmation===plan.approvalToken;
  return !!t&&t.version===1&&plan.partial===true&&t.run===plan.id&&authorized&&
   t.expiresAt>now&&p.hash===digest(t)&&!p.hold&&!p.cancelled&&Array.isArray(t.candidates)&&
-  !!t.allMarkets===!!plan.allMarkets&&t.candidates.every(r=>!!t.allMarkets===(r.venue==='all'))&&
+  !!t.allMarkets===!!plan.allMarkets&&t.candidates.every(r=>!!t.allMarkets===(r.venue==='all4'))&&
   (t.poolVersion===1?plan.poolVersion===1&&plan.marketBased===true&&t.automatic&&
    Number.isSafeInteger(t.publicReserves)&&t.publicReserves>=0&&t.publicReserves<=10&&
    t.candidates.every(r=>r.weekly&&r.automatic&&r.proofKind==='liquid'&&r.backdrop==='Black'&&!r.paperOnly):
@@ -130,7 +130,7 @@ export async function processReserve(message,{store,key,send,enqueue,apply=apply
   }else{
    const candidate=choose(plan,job,row,slots);
    if(!candidate)finish(`Слот №${job.slot} остаётся свободным. Подходящий запас исчерпан.`);
-   else if(((store.allMarkets||plan.allMarkets)&&candidate.venue!=='all')||(!plan.allMarkets&&candidate.venue==='all'))
+   else if(((store.allMarkets||plan.allMarkets)&&candidate.venue!=='all4')||(!plan.allMarkets&&candidate.venue==='all4'))
     finish(`Слот №${job.slot} ждёт расчёта по всем рынкам.`);
    else if(plan.automatic&&(!candidate.automatic||!candidate.weekly))finish('Не удалось проверить правила замены. /applystatus');
    else{

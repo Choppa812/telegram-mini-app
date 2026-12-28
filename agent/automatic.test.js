@@ -73,7 +73,7 @@ test('learning uses future events only, distinct instances and complete windows,
  assert.ok(feedbackFor(samples[0],samples,[],at+5*DAY).score>0);
  assert.ok(feedbackFor(samples[0],samples.map(r=>({...r,result:'slow'})),[],at+5*DAY).score<0);
 });
-async function fixture(manual=false,prices,allMarkets=false){
+async function fixture(manual=false,prices,allMarkets=false,balance=100){
  const at=Date.now(),day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow'}).format(at);
  let run=null,plan={id:'old',status:'completed',rows:[]},memo=null;
  const live=[{_id:'a'.repeat(24),portalsAutobuy:false,portalsAutobuyQuantity:0,...venueFlags(null)}];
@@ -84,7 +84,7 @@ async function fixture(manual=false,prices,allMarkets=false){
   getResearchRun:async()=>clone(run),saveResearchRun:async r=>{run=clone(r);},
   acquireCatalogLease:async()=>1,releaseCatalogLease:noop,acquireBidLease:async()=>2,releaseBidLease:noop,
   getDayReport:async()=>({status:'completed'}),getLearning:async()=>memo,saveLearning:async row=>{memo=clone(row);return 1;},getTrades:async()=>[]};
- const account={isAutobuyEnabled:true,tonBalance:100};
+ const account={isAutobuyEnabled:true,tonBalance:balance};
  const accountReader=async path=>({ok:true,data:path==='/user/me'?clone(account):clone(live)});
  const fetcher=async(url,o)=>{
   if(o.method==='PUT'){
@@ -107,23 +107,36 @@ async function fixture(manual=false,prices,allMarkets=false){
 test('joint pricing survives a full scan, publication, readback and retries as one all-market order',async()=>{
  const f=await fixture(false,Array(9).fill(50),true);
  assert.equal(f.plan.allMarkets,true,JSON.stringify(f.sent));
- assert.equal(f.plan.rows[0].venue,'all');
+ assert.equal(f.plan.rows[0].venue,'all4');
  assert.equal(f.plan.reservePolicy.terms.allMarkets,true);
  const m=f.queue.shift();
  await processResearchApply(m,f.deps);
  await processResearchApply(m,f.deps);
  assert.equal(f.writes.length,1);
  assert.equal(f.plan.status,'completed');
- for(const [k,v] of Object.entries(venueFlags('all')))assert.equal(f.writes[0][k],v);
+ for(const [k,v] of Object.entries(venueFlags('all4')))assert.equal(f.writes[0][k],v);
  assert.equal(f.writes[0].portalsAutobuyQuantity,1);
  assert.equal(f.writes[0].portalsAutobuyMaxPrice,46);
  assert.equal(f.run.lesson.tracked,1);
  assert.equal(f.plan.rows[0].partialPrice,46);
- assert.deepEqual(f.plan.rows[0].partialFlags,venueFlags('all'));
+ assert.deepEqual(f.plan.rows[0].partialFlags,venueFlags('all4'));
  const g=await fixture(false,undefined,true);
  g.deps.marketReader=async()=>{const m=market(Date.now());m.rows[2].error='HTTP_503';m.ok=false;return m;};
  await processResearchApply(g.queue.shift(),g.deps);
  assert.deepEqual(g.writes,[]);
+});
+test('all four markets accept the delivered cap at exact balance without charging a second fee',async()=>{
+ const f=await fixture(false,Array(9).fill(50),true,46);
+ assert.equal(f.plan.status,'applying');
+ assert.equal(f.plan.rows[0].allIn,true);
+ await processResearchApply(f.queue.shift(),f.deps);
+ assert.equal(f.writes.length,1);
+ assert.equal(f.writes[0].portalsAutobuyMaxPrice,46);
+ assert.equal(f.writes[0].autobuyOnchain,true);
+ const g=await fixture(false,Array(9).fill(50),true,46);
+ g.account.tonBalance=30;
+ await processResearchApply(g.queue.shift(),g.deps);
+ assert.equal(g.writes.length,0);
 });
 test('manual scan in auto mode evaluates the same policy with no publishing, no order and no confirmation',async()=>{
  const f=await fixture(true);

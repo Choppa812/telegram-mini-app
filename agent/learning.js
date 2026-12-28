@@ -34,7 +34,7 @@ export function observeQuote(run,target,history,now){
  for(const p of run.study.due){
   if(giftKey(p)!==giftKey(target)||now-p.at<windowMs||now-p.at>=7*DAY)continue;
   // Remove later sales before de-duplicating physical serial numbers.
-  const all=p.market==='all'&&p.marketBased===true;
+  const all=['all','all4'].includes(p.market)&&p.marketBased===true;
   const sold=limitSales(p,history.valueSales,p.at+windowMs,4,all).filter(s=>(all||s.market===p.market)&&s.time>p.at);
   if(p.marketBased){
    const exits=sold.filter(s=>s.time<=p.at+3*DAY&&s.price>=p.exit&&s.price<=p.exit*1.25);
@@ -69,7 +69,7 @@ export function feedbackFor(target,observed,trades,now){
   n++;weight+=strength;sum+=strength*value;
  }
  for(const r of observed)add(r,r.at,r.result==='supported'?1:r.result==='noEntry'?-.45:-1,1);
- for(const r of trades)add(target.market==='all'?{...r,market:'all'}:r,r.soldAt,Math.max(-1,Math.min(1,r.profit/r.cost/.05)),2);
+ for(const r of trades)add(target.market==='all4'?{...r,market:'all4'}:r,r.soldAt,Math.max(-1,Math.min(1,r.profit/r.cost/.05)),2);
  const score=n>=3&&weight>=1?Math.round(1000*sum/(weight+4))/1000:0;
  return {score,n};
 }
@@ -100,7 +100,7 @@ export async function completeLearning(run,store,now=Date.now()){
       !positive(row.checkedAt)||row.checkedAt>now||now-row.checkedAt>2*3600000)continue;
    const p={collection:row.collection,model:row.model,backdrop:row.backdrop,market:v.market,
     bid:row.ceiling,exit:v.exit,delay:v.delayHours??0,at:now};
-   const aggregate=run.allMarkets&&run.marketBased&&p.market==='all'&&p.backdrop==='Black'&&p.collection&&p.model;
+   const aggregate=run.allMarkets&&run.marketBased&&p.market==='all4'&&p.backdrop==='Black'&&p.collection&&p.model;
    if(!exact(p)&&!aggregate||!Number.isFinite(p.delay)||p.delay<0||p.delay>=72)continue;
    if(run.marketBased)p.marketBased=true;
    row.feedback=feedbackFor(p,state.observed.filter(r=>!!r.marketBased===!!p.marketBased),trades,now);

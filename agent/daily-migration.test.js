@@ -38,11 +38,11 @@ async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,b
         assert.equal(plan.rows[0].pendingMarketPrice,JSON.parse(o.body).portalsAutobuyMaxPrice);
       assert.ok(url.pathname.endsWith('/'+id));
       if(allMarkets&&JSON.parse(o.body).portalsAutobuy){
-        assert.equal(plan.rows[0].pendingVenue,'all');
+        assert.equal(plan.rows[0].pendingVenue,'all4');
         assert.equal(plan.rows[0].venue,'mrkt');
       }
       const body=JSON.parse(o.body);writes.push(body);Object.assign(live,body);
-      if(broken==='readback')live.autobuyPortals=false;
+      if(broken==='readback')live.autobuyOnchain=false;
       return data({});
     }
     if(url.pathname.endsWith('/user/me'))return data({isAutobuyEnabled:true,tonBalance:100});
@@ -60,8 +60,16 @@ async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,b
     reader:async()=>({ok:true,data:[live,...others]}),
     send:noop,enqueue:async(_,m)=>jobs.push(m)});
   await step();assert.equal(jobs.length,1);
-  const report=await step(jobs.shift());
+  const first=jobs.shift();
+  const report=await step(first);
   assert.equal(report.status,broken==='readback'?'error':'completed');
+  if(broken==='readback'){
+    const retry=await step(first);
+    assert.equal(retry.status,'blocked');
+    assert.match(retry.details.at(-1),/Не подтверждены все четыре площадки/);
+    assert.equal(jobs.length,0);
+    assert.equal(writes.length,1);
+  }
   return {live,plan,writes,checks,report};
 }
 
@@ -70,10 +78,10 @@ test('all-market review migrates even unchanged prices, guards the previous rout
   const f=await review(opts);
   assert.equal(f.writes.length,1);
   assert.equal(f.checks,3);
-  assert.equal(f.plan.rows[0].venue,'all');
+  assert.equal(f.plan.rows[0].venue,'all4');
   assert.equal(f.plan.rows[0].pendingVenue,undefined);
-  assert.deepEqual(f.plan.rows[0].partialFlags,venueFlags('all'));
-  for(const name of ['autobuyTg','autobuyMrkt','autobuyPortals'])assert.equal(f.live[name],true);
+  assert.deepEqual(f.plan.rows[0].partialFlags,venueFlags('all4'));
+  for(const name of ['autobuyTg','autobuyMrkt','autobuyPortals','autobuyOnchain'])assert.equal(f.live[name],true);
   assert.equal(f.live.autobuyTonnel,false);
   assert.equal(f.live.portalsAutobuyQuantity,1);
   assert.equal(f.live.portalsAutobuyMaxPrice,46);
@@ -83,10 +91,10 @@ test('all-market review migrates even unchanged prices, guards the previous rout
   const limited=await review({...opts,current:40,configure:r=>{r.ownerCeiling=41;}});
   assert.equal(limited.live.portalsAutobuyMaxPrice,41);
 });
-test('a provider ignoring any one of the three switches never promotes the pending venue to verified',async()=>{
+test('a provider ignoring any one of the four switches never promotes the pending venue to verified',async()=>{
   const f=await review({marketBased:true,allMarkets:true,broken:'readback'});
   assert.equal(f.writes.length,1);
-  assert.equal(f.plan.rows[0].pendingVenue,'all');
+  assert.equal(f.plan.rows[0].pendingVenue,'all4');
   assert.equal(f.plan.rows[0].venue,'mrkt');
   assert.equal(f.plan.rows[0].partialPrice,40);
   assert.equal(f.report.changed,0);

@@ -63,7 +63,7 @@ function inventoryText(run,now){
  const line=r=>{
   const quote=quotes.get(quoteKey(r,r.venue)),v=quote?.value;
   const price=number(r.ceiling);
-  const net=v?.exit*(1-v?.sellFee)-v?.transfer-r.ceiling*(1+v?.buyFee);
+  const net=v?.exit*(1-v?.sellFee)-(v?.market==='all4'&&v.allIn===true?r.ceiling:v?.transfer+r.ceiling*(1+v?.buyFee));
   const forecast=Number.isFinite(net)&&net>0?`${price} → ${number(v.exit)} (+${number(net)})`:`${price} → нет оценки`;
   if(quote?.weekly?.proof?.kind==='liquid')return `${r.collection} / ${r.model} · ${venueLabel(r.venue)} · ${forecast} · ${v.routeWeek} за 7 дн.`;
   const risk=v?.entries===0?'нет сделок в лимите':v?.hits72===1?'1 пример':
@@ -80,7 +80,7 @@ function inventoryText(run,now){
   lines.push(`Уже работают · №${p.matched.join(', ')}.`);
  if(p.unmanaged)lines.push(`Вне автоматического управления — ${p.unmanaged}.`);
  if(p.additions.length||p.reserves.length)lines.push('','Лимит → ориентир продажи (+запас после расчётных расходов), TON',
-  run.allMarkets?'Единая ставка для Telegram, Portals и MRKT. Цены и продажи за неделю учитывают также Onchain.':
+  run.allMarkets?'Единый лимит с комиссией и доставкой для Telegram, Portals, MRKT и Marketapp (Onchain).':
    run.marketBased?'Количество сделок за неделю на выбранной площадке.': 'Спрос за неделю — продажи по цели в течение 72 ч после сделок в лимите.');
  lines.push(...p.additions.map(r=>`№${r.slot} · ${line(r)}`));
  if(p.reserves.length)lines.push('','Запасные по приоритету',...p.reserves.map((r,i)=>`З${i+1} · ${line(r)}`));
