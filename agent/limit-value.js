@@ -1,16 +1,17 @@
 // Additional proposals for owner approval. Evaluate raw, exact observations
 // again on the selected venue before applying the approved limit.
 import { LISTING_MARKETS } from './cross.js';
-import { BUY_FEE, marketName } from './opportunities.js';
+import { BUY_FEE, BUY_MARKETS, marketName } from './opportunities.js';
 import { costs, giftSerial, subsequentDemand } from './value-strategy.js';
 import { supportsVenue, venueCosts } from './value-policy.js';
 
 const HOUR=3600000, DAY=24*HOUR;
+const observedMarkets=new Set(LISTING_MARKETS.map(marketName));
 const positive=n=>Number.isFinite(n)&&n>0;
 const down=n=>Math.floor((n+1e-10)*100)/100;
 const collectionKey=s=>typeof s==='string'?s.normalize('NFKC').toLowerCase().replace(/[\s\p{Pd}'’]/gu,''):'';
 const validTarget=t=>t?.backdrop==='Black'&&[t.collection,t.model].every(s=>typeof s==='string'&&s.trim());
-const matches=(row,target)=>
+export const matchesLimitTarget=(row,target)=>
   (row.collection==null||collectionKey(row.collection)===collectionKey(target.collection))&&
   (row.collectionName==null||collectionKey(row.collectionName)===collectionKey(target.collection))&&
   (row.model==null||row.model===target.model)&&(row.modelName==null||row.modelName===target.model)&&
@@ -27,16 +28,24 @@ function serial(row){
  return Number.isSafeInteger(number)&&number>0?number:null;
 }
 
-export function limitSales(target,sales,now,days=7){
+export function limitSales(target,sales,now,days=7,allMarkets=false){
  if(!validTarget(target)||!Array.isArray(sales)||!positive(now)||!positive(days))return [];
- const latest=new Map(),seen=new Set(),start=now-Math.min(30,days)*DAY;
+ const rows=[],start=now-Math.min(30,days)*DAY;
  for(const row of sales){
   const market=marketName(row?.market),time=Date.parse(row?.soldAt),price=Number(row?.normalizedPrice);
-  if(!Number.isFinite(time)||time<start||time>now||!positive(price)||!supportsVenue(market)||
-     row.currency&&!['ton','gram'].includes(String(row.currency).toLowerCase())||!matches(row,target))continue;
+  if(!Number.isFinite(time)||time<start||time>now||!positive(price)||
+     !(allMarkets===true?observedMarkets.has(market):supportsVenue(market))||
+     row.currency&&!['ton','gram'].includes(String(row.currency).toLowerCase())||!matchesLimitTarget(row,target))continue;
   const id=serial(row);
-  if(!id||row._id&&seen.has(row._id))continue;
-  if(row._id)seen.add(row._id);
+  if(id)rows.push({id,event:row._id,market,time,price});
+ }
+ // Reconcile simultaneous or overlapping feeds independently of their order.
+ // For conflicting copies at the same timestamp prefer the lower price.
+ if(allMarkets===true)rows.sort((a,b)=>b.time-a.time||a.price-b.price||a.id-b.id||a.market.localeCompare(b.market));
+ const latest=new Map(),seen=new Set();
+ for(const {id,event,market,time,price} of rows){
+  if(event&&seen.has(event))continue;
+  if(event)seen.add(event);
   if(!latest.has(id)||latest.get(id).time<time)latest.set(id,{market,time,price});
  }
  return [...latest.values()].sort((a,b)=>a.time-b.time);
@@ -68,13 +77,25 @@ export function evidenceRank(v){
  return 0;
 }
 
-export function readBooks(target,market,fees,partial){
- if(market?.ok!==!partial||!matches(market,target)||!Array.isArray(market.rows)||
+// Every enabled switch can fill the bid, including venues with empty books.
+// Reserve the largest cost for each leg, even when they occur on different
+// venues. A blocked or invalid route cannot be silently omitted.
+export function allMarketCosts(fees=venueCosts()){
+ if(!fees||typeof fees!=='object'||Array.isArray(fees))return null;
+ const routes=Object.keys(BUY_MARKETS).map(name=>costs(name==='telegram'&&fees[name]===undefined?fees.tg:fees[name]));
+ if(routes.some(cost=>!cost))return null;
+ const maximum=field=>Math.max(...routes.map(cost=>cost[field]));
+ return {buyFee:Math.max(BUY_FEE,maximum('buyFee')),sellFee:maximum('sellFee'),
+  transfer:maximum('transfer'),delayHours:maximum('delayHours'),estimatedFees:routes.some(cost=>cost.estimatedFees)};
+}
+
+export function readBooks(target,market,fees,partial,allListings=false){
+ if(market?.ok!==!partial||!matchesLimitTarget(market,target)||!Array.isArray(market.rows)||
     market.rows.length!==LISTING_MARKETS.length)return null;
  const required=new Set(LISTING_MARKETS.map(marketName)),books=[];
  for(const row of market.rows){
   const name=marketName(row?.market);
-  if(!row||!required.delete(name)||!matches(row,target))return null;
+  if(!row||!required.delete(name)||!matchesLimitTarget(row,target))return null;
   if(row.error){
    if(partial?.missing!==name)return null;
    continue;
@@ -83,12 +104,13 @@ export function readBooks(target,market,fees,partial){
   const listings=row.listings??[],floor=row.floor;
   if(!Array.isArray(listings)||row.count!=null&&row.count!==listings.length)return null;
   if(!listings.length){if(floor!=null)return null;continue;}
-  if(!positive(floor)||listings.some(item=>!positive(item?.price)||!matches(item,target))||
+  if(!positive(floor)||listings.some(item=>!positive(item?.price)||!matchesLimitTarget(item,target)||
+     allListings&&item.currency&&!['ton','gram'].includes(String(item.currency).toLowerCase()))||
      floor!==Math.min(...listings.map(item=>item.price)))return null;
   const asks=new Map();
   for(const item of listings){
    const number=serial(item);
-   if(number&&item.price<=floor*1.08+1e-9)asks.set(number,Math.min(item.price,asks.get(number)??Infinity));
+   if(number&&(allListings||item.price<=floor*1.08+1e-9))asks.set(number,Math.min(item.price,asks.get(number)??Infinity));
   }
   const cost=supportsVenue(name)?costs(fees?.[name]??fees?.[row.market]):null;
   books.push({name,floor,asks,cost,knownFloor:[...asks.values()].includes(floor)});
@@ -181,7 +203,7 @@ function route(book,rows,week,{now,balance,cap,historyDays,context,floor,explain
 export function limitPick(target,history,market,{now=Date.now(),balance,cap,venue,allowWatch=true,fees=venueCosts(),context={},explain,fallback}={}){
  if(!validTarget(target)||target.paperOnly||target.value?.paperOnly)return {reason:'INVALID_VARIANT'};
  if(!positive(now)||!positive(balance)||!positive(cap)&&cap!==Infinity)return {reason:'INVALID_PRICE'};
- if(history?.ok!==true||history.complete!==true||!matches(history,target)||!Array.isArray(history.valueSales)||
+ if(history?.ok!==true||history.complete!==true||!matchesLimitTarget(history,target)||!Array.isArray(history.valueSales)||
     ![7,14,30].includes(history.historyDays))return {reason:'EXACT_SALES_UNAVAILABLE'};
  const partial=fallback?.count===3?fallback:null;
  const books=readBooks(target,market,fees,partial);

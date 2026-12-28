@@ -5,7 +5,7 @@ import {readCrossMarket} from './cross.js';
 import {readSatellite} from './satellite.js';
 import {limitPick,limitSales} from './limit-value.js';
 import {fallbackPick} from './fallback-pricing.js';
-import {valuePick,venueLabel,supportsVenue} from './value-policy.js';
+import {valuePick,venueLabel,supportsBidVenue} from './value-policy.js';
 import {samePartialSlot,isPartialFree} from './partial-plan.js';
 import {freeForAutomatic} from './automatic.js';
 import {weeklyLimit,evidenceSummary} from './weekly-pricing.js';
@@ -29,9 +29,10 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
  const plan=await store.getActiveResearchPlan();
  const row=plan?.rows?.find(r=>r.slot===slot);
  const weekly=row?.weekly||await store.isAutopilotEnabled?.();
- const byMarket=store.marketBased&&await store.isAutopilotEnabled?.();
+ const byMarket=row?.venue==='all'||store.marketBased&&await store.isAutopilotEnabled?.();
+ const allMarkets=row?.venue==='all'||!!(byMarket&&store.allMarkets);
  if(plan?.status!=='completed'||!plan.partial||!row?.partialSkipped||row.pricing!=='value'||
-   !supportsVenue(row.venue)||row.backdrop!=='Black'||(!weekly&&(row.preserveExisting||!plan.additions?.includes(row.subscriptionId))))
+   !supportsBidVenue(row.venue)||row.backdrop!=='Black'||(!weekly&&(row.preserveExisting||!plan.additions?.includes(row.subscriptionId))))
   return 'Для проверки укажите пропущенный слот завершённого частичного плана. /applystatus — список.';
  const [profile,subs]=await Promise.all([reader('/user/me',{},key,'token'),reader('/user/subscriptions',{},key,'token')]);
  const balance=Number(profile?.data?.tonBalance);
@@ -43,7 +44,7 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
  const {collection,model,backdrop,venue,ceiling:cap}=row;
  const history=await historyReader(collection,model,backdrop,key,{maxPages:36,excludeRetiredMarkets:true,valueHistory:true,now});
  if(!history?.ok||!history.complete)throw Error('EXACT_SALES_UNAVAILABLE');
- const lines=[`№${slot} · ${collection} / ${model} / Black · ${venueLabel(venue)} · потолок ${cap.toFixed(2)} TON.`,
+ const lines=[`№${slot} · ${collection} / ${model} / Black · ${venueLabel(allMarkets?'all':venue)} · прежний лимит ${cap.toFixed(2)} TON.`,
   `Продажи за 24 часа и неделю — ${history.day.count} и ${history.week.count}.`];
  if(byMarket&&history.week.count<3){
   lines.push('Нужно минимум три разных проданных экземпляра за неделю.');
@@ -52,13 +53,15 @@ export async function reviewSkipped(slot,{store,key,reader=readSatellite,history
  }else{
   const fallback=row.limitMode&&row.fallbackAllowed===true;
   const market=await marketReader(collection,key,undefined,undefined,backdrop,model,{captureListings:true,...(fallback||weekly?{retryMissing:true,parallelBooks:true}:{})});
-  const rule=weekly?weeklyLimit(row,history,market,Date.now()):null;
+  const rule=weekly?weeklyLimit(row,history,market,Date.now(),allMarkets):null;
   if(rule?.error)return [...lines,'Не хватает свежих рыночных данных. Проверка без записи.'].join('\n');
   let detail;
-  const pick=byMarket?marketQuote(row,history,market,{balance,now,venue}):
+  const pick=byMarket?marketQuote(allMarkets?{...row,venue:'all'}:row,history,market,{balance,now,allMarkets,...(allMarkets?{}:{venue})}):
    (fallback?fallbackPick:row.limitMode?limitPick:valuePick)(row,history,market,{balance,now,marketNow:Date.now(),cap:Math.min(cap,rule?.cap??Infinity),venue,
     allowWatch:row.allowWatch===true,explain:reason=>{detail=reason;}});
-  if(row.limitMode){
+  if(allMarkets){
+   lines.push(`По четырём рынкам · ${rule.sales.length} разных продаж за неделю · ${rule.askCount} предложений, медиана ${rule.askMedian.toFixed(2)} TON.`);
+  }else if(row.limitMode){
    const local=limitSales(row,history.valueSales,now).filter(s=>s.market===venue);
    lines.push(`Разных проданных экземпляров на ${venueLabel(venue)} за неделю — ${local.length}, за 72 часа — ${local.filter(s=>s.time>=now-72*3600000).length}.`);
   }

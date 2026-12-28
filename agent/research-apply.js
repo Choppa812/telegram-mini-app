@@ -50,6 +50,7 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
   const research=await store.getResearchRun();
   if(research?.automatic&&confirmation)return 'Это автоматический подбор. Проверить результат · /applystatus';
   if(confirmation){
+   if(store.allMarkets&&!research?.allMarkets)return 'Нужен новый расчёт для всех площадок. Ставки не менялись.';
    if(!/^[a-f0-9]{16}$/.test(confirmation)||!research||confirmation!==researchToken(research))return 'Этот план уже заменён новым. /researchstatus — актуальная подборка. Слоты не менялись.';
   }
   if(existing?.status==='blocked' && existing.id===research?.id) {
@@ -92,6 +93,7 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
     // Publish previous rules and the authorized additions together. Only
     // additions are queued. Retained orders never enter the write loop.
     plan={id:research.id,status:'applying',partial:true,index:0,approvalToken:confirmation,rows:mapping.rows,
+      ...(research.allMarkets?{allMarkets:true}:{}),
       additions:mapping.additions.map(r=>r.subscriptionId),retained:mapping.retained.length,results:[]};
     if(research.reserveTarget===10){
      plan.reservePolicy=reservePolicy(research,mapping,confirmation);
@@ -114,7 +116,17 @@ export async function startResearchApply({store,key,enqueue,confirmation,account
  }
 }
 export async function processResearchApply(message,{store,key,send,enqueue,apply=applyPortfolioSlot,accountReader=readSatellite,clock=Date.now}){
- const lease=await store.acquireCatalogLease();if(!lease)throw Error('BUSY');
+ let lease=await store.acquireCatalogLease();
+ // The last research step can still be persisting its Telegram notice.
+ // Retry only acquisition of the lock. Never retry a subscription PUT.
+ if(!lease&&store.allMarkets){
+  for(const ms of [300,700,1400]){
+   await new Promise(resolve=>setTimeout(resolve,ms));
+   lease=await store.acquireCatalogLease();
+   if(lease)break;
+  }
+ }
+ if(!lease)throw Error('BUSY');
  try{
   const plan=await store.getActiveResearchPlan();if(!plan||plan.id!==message.run)return;
   if(await store.isPaused())return;
@@ -126,6 +138,8 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
   if(plan.index===message.index){
    const row=plan.partial?plan.rows.find(r=>r.subscriptionId===plan.additions[plan.index]):plan.rows[plan.index];
    if(!row||plan.partial&&(!row.partial||row.preserveExisting||row.partialSkipped))throw Error('INVALID_APPLICATION_TARGET');
+   if(((plan.allMarkets||store.allMarkets)&&row.venue!=='all')||(row.venue==='all'&&!plan.allMarkets))
+    throw Error('INVALID_APPLICATION_TARGET');
    if(plan.automatic&&(!row.automatic||!row.weekly||row.backdrop!=='Black'||!plan.reservePolicy?.terms?.automatic))throw Error('INVALID_APPLICATION_TARGET');
    if(plan.marketBased&&(!plan.automatic||plan.poolVersion!==1||row.proofKind!=='liquid'||row.refreshMarketCap))
     throw Error('INVALID_APPLICATION_TARGET');
@@ -191,6 +205,7 @@ export async function processResearchApply(message,{store,key,send,enqueue,apply
     if(plan.automatic){
      const updates=plan.rows.filter(r=>!r.preserveExisting&&!r.partialSkipped);
      if(!await store.isPaused())await send([`Автоподбор Black · выставлено ${updates.length}/${target}`,
+      plan.allMarkets?'Одна покупка на слот · Telegram, Portals и MRKT':null,
       `С планом совпало · ${active??'нет ответа API'} · резерв ${plan.reservePolicy.terms.publicReserves??plan.reservePolicy.terms.candidates.length}`,
       updates.length?'Покупка → ориентир продажи, TON':null,
       ...updates.slice(0,8).map(r=>`№${r.slot} ${r.collection} / ${r.model} · ${r.partialPrice.toFixed(2)} → ~${r.expectedExit.toFixed(2)}`),

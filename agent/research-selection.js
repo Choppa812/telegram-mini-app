@@ -5,7 +5,7 @@ import {matchesPlan} from './apply-status.js';
 import {evidenceRank} from './limit-value.js';
 import {BUY_MARKETS} from './opportunities.js';
 import {automaticPool,eligiblePoolQuote,isPartialFree,overlapsPartial,samePartialSlot,unfilteredPartial} from './partial-plan.js';
-import {giftKey,supportsVenue,valueOrder} from './value-policy.js';
+import {giftKey,supportsBidVenue,matchesVenue,valueOrder} from './value-policy.js';
 
 export const RESERVE_TARGET=10;
 export const byEvidence=(a,b)=>
@@ -73,7 +73,7 @@ const compareMarket=(a,b)=>marketScore(b)-marketScore(a)||
 
 export function selectWithReserves(run,now=Date.now()){
  const pooled=automaticPool(run);
- const marketBased=pooled&&run.marketBased===true;
+ const marketBased=(pooled||run.allMarkets===true)&&run.marketBased===true;
  const active=run.slots.filter(s=>s.portalsAutobuy===true);
  const space=run.slots.filter(s=>isPartialFree(s)&&(!run.automatic||run.autoFree?.includes(s._id))).length;
  const bounded=run.maxPerCollection===3;
@@ -85,7 +85,7 @@ export function selectWithReserves(run,now=Date.now()){
  const available=Math.min(run.balance,run.reviewBalance??run.balance);
  const compare=marketBased?compareMarket:compareProposals;
  const ranked=run.qualified.filter(r=>r?.value&&!r.paperOnly&&!r.value.paperOnly&&
-   r.backdrop==='Black'&&supportsVenue(r.value.market)&&Number.isFinite(r.ceiling)&&
+   r.backdrop==='Black'&&supportsBidVenue(r.value.market)&&!!run.allMarkets===(r.value.market==='all')&&Number.isFinite(r.ceiling)&&
    r.ceiling>0&&r.ceiling<=r.value.price&&affordable(r,available)&&credibleQuote(r,marketBased)&&
    (!pooled||eligiblePoolQuote(run,r,now))).sort(compare);
  for(const r of ranked){
@@ -95,7 +95,8 @@ export function selectWithReserves(run,now=Date.now()){
   const conflicts=active.filter(s=>overlapsPartial(s,r));
   if(conflicts.length){
    const [s]=conflicts;
-   if(conflicts.length===1&&unfilteredPartial(s)&&matchesPlan(s,r)&&s[BUY_MARKETS[r.value.market]]===true)
+   if(conflicts.length===1&&unfilteredPartial(s)&&matchesPlan(s,r)&&
+      (r.value.market==='all'?matchesVenue(s,'all'):s[BUY_MARKETS[r.value.market]]===true))
     matched.push(r);
    continue;
   }

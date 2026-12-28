@@ -5,10 +5,14 @@ import { fetchReadWithRetry } from './read-retry.js';
 
 export const VALUE_VERSION=5;
 export const giftKey=row=>JSON.stringify([row.collection,row.model,row.backdrop]);
-export const venueLabel=market=>({telegram:'Telegram',portals:'Portals',mrkt:'MRKT'}[market]??'—');
-export const supportsVenue=venue=>Object.hasOwn(BUY_MARKETS,venue);
+// "all" is a single subscription with one price, never a source of sales or quotes.
+export const supportsVenue=venue=>typeof venue==='string'&&Object.hasOwn(BUY_MARKETS,venue);
+export const supportsBidVenue=venue=>venue==='all'||supportsVenue(venue);
+export const venueLabel=market=>market==='all'?'Telegram, Portals и MRKT':
+ supportsVenue(market)?{telegram:'Telegram',portals:'Portals',mrkt:'MRKT'}[market]:'—';
 export const venueFlags=venue=>({
- autobuyTg:venue==='telegram',autobuyPortals:venue==='portals',autobuyMrkt:venue==='mrkt',autobuyTonnel:false,
+ ...Object.fromEntries(Object.entries(BUY_MARKETS).map(([name,key])=>[key,venue==='all'||venue===name])),
+ autobuyTonnel:false,
 });
 // The provider still echoes autobuyTonnel=true on subscriptions after
 // Tonnel closed. The current buy form exposes only these three switches.
@@ -20,7 +24,19 @@ export function knownBuySwitches(slot){
 }
 export const sameBuySwitches=(slot,flags)=>knownBuySwitches(slot)&&knownBuySwitches(flags)&&
  buySwitches.every(k=>typeof flags[k]==='boolean'&&slot[k]===flags[k]);
-export const matchesVenue=(s,venue)=>supportsVenue(venue)&&sameBuySwitches(s,venueFlags(venue));
+export const matchesVenue=(s,venue)=>supportsBidVenue(venue)&&sameBuySwitches(s,venueFlags(venue));
+
+export function buyVenueStatus(slot){
+ const markets=[],missing=[];
+ for(const [name,key] of Object.entries(BUY_MARKETS)){
+  if(slot[key]===true)markets.push(venueLabel(name));
+  else if(slot[key]!==false)missing.push(venueLabel(name));
+ }
+ const summary=[markets.join(', ')||(missing.length?'нет подтверждённых':'нет'),
+  ...(missing.length?['нет данных по '+missing.join(', ')]:[]),
+  ...(!knownBuySwitches(slot)?['неизвестный или некорректный флаг автопокупки']:[])].join(' · ');
+ return {markets,summary};
+}
 
 export function venueCosts(raw=process.env.VALUE_MARKET_FEES) {
  const override=raw?JSON.parse(raw):{};
@@ -90,9 +106,17 @@ export function selectValue(rows,count){
  return out;
 }
 export function valueLabel(v){
+ if(v.market==='all')return venueLabel(v.market)+' · единый лимит';
  return `${venueLabel(v.market)} · ${v.mode==='limit'?'реже · ':''}${v.watch?'резерв':'есть последующий спрос'}`;
 }
 export function valueDetail(v){
+ if(v.market==='all')return [
+  `${valueLabel(v)} ${v.price.toFixed(2)} TON × 1.`,
+  `Всего продано разных экземпляров за сутки — ${v.day}, за неделю — ${v.week}.`,
+  ...(Number.isFinite(v.median7)&&Number.isSafeInteger(v.askCount)&&Number.isFinite(v.askMedian)?
+   [`Медиана продаж за неделю ${v.median7.toFixed(2)} TON. В продаже разных экземпляров — ${v.askCount}, медиана предложений ${v.askMedian.toFixed(2)} TON.`]:[]),
+  `Ориентир продажи ${v.exit.toFixed(2)} TON. Расчётный запас после расходов ${v.net.toFixed(2)} TON.`
+ ].join('\n');
  if(v.mode==='limit')return [
   valueLabel(v),`Разных номеров за 24 ч / 7 дн. — ${v.day} / ${v.week}. На площадке за неделю — ${v.routeWeek}. По цене выхода или выше — ${v.demand}.`,
   ...(v.coverage===3?[`Предложения 3/4, нет ответа от ${v.missingMarket}. Увеличен запас после комиссий.`]:[]),

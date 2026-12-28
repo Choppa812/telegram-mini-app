@@ -15,7 +15,7 @@ const mockHistory=(prices,now)=>({
     soldAt:new Date(now-[1,4,26,34,55,64,76,80,113][i]*HOUR).toISOString()})),
 });
 
-async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,broken,configure,marketBased=false}={}){
+async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,broken,configure,marketBased=false,allMarkets=false}={}){
   const live={_id:id,collectionName:'Card',modelNames:['Ace'],backdropNames:['Black'],portalsAutobuy:true,
     portalsAutobuyQuantity:1,portalsAutobuyMaxPrice:current,...flags};
   const others=Array.from({length:extra},(_,index)=>({...live,_id:String(index+1).repeat(24),modelNames:['Other'+index]}));
@@ -25,7 +25,7 @@ async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,b
   edit?.(live);
   let plan={id:'legacy',status:'completed',partial:true,rows:[row]},state,checks=0;
   const jobs=[],writes=[];
-  const store={marketBased,isPaused:async()=>false,isAutopilotEnabled:async()=>true,
+  const store={marketBased,allMarkets,isPaused:async()=>false,isAutopilotEnabled:async()=>true,
     acquireBidLease:async()=>1,releaseBidLease:noop,claimDay:async()=>1,releaseDay:noop,
     finishDay:noop,getDayReport:noop,saveDayReport:noop,saveReport:noop,
     getActiveResearchPlan:async()=>structuredClone(plan),saveActiveResearchPlan:async p=>{plan=structuredClone(p);},
@@ -37,7 +37,12 @@ async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,b
       if(marketBased&&JSON.parse(o.body).portalsAutobuy)
         assert.equal(plan.rows[0].pendingMarketPrice,JSON.parse(o.body).portalsAutobuyMaxPrice);
       assert.ok(url.pathname.endsWith('/'+id));
+      if(allMarkets&&JSON.parse(o.body).portalsAutobuy){
+        assert.equal(plan.rows[0].pendingVenue,'all');
+        assert.equal(plan.rows[0].venue,'mrkt');
+      }
       const body=JSON.parse(o.body);writes.push(body);Object.assign(live,body);
+      if(broken==='readback')live.autobuyPortals=false;
       return data({});
     }
     if(url.pathname.endsWith('/user/me'))return data({isAutobuyEnabled:true,tonBalance:100});
@@ -46,19 +51,46 @@ async function review({current=40,prices=Array(9).fill(50),extra=0,edit,change,b
     return data([live,...others]);
   };
   const variantReader=async()=>broken==='history'?{ok:true,complete:false}:mockHistory(prices,Date.now());
-  const marketReader=async()=>({...target,ok:!broken,rows:['tg','mrkt','portals','onchain'].map(market=>{
+  const marketReader=async()=>({...target,ok:!broken||broken==='readback',rows:['tg','mrkt','portals','onchain'].map(market=>{
     const listings=market==='mrkt'?[{price:50,number:111},{price:51,number:112}]:[];
     return {market,count:listings.length,floor:listings[0]?.price??null,listings,observedAt:Date.now()};
   })});
   const apply=(key,opts)=>applyPortfolio(key,{...opts,fetcher,marketReader,variantReader,pause:noop});
   const step=message=>checkDailySlots({message,key:'mock',store,apply,now:new Date('2026-12-27T15:15Z'),
+    reader:async()=>({ok:true,data:[live,...others]}),
     send:noop,enqueue:async(_,m)=>jobs.push(m)});
   await step();assert.equal(jobs.length,1);
   const report=await step(jobs.shift());
-  assert.equal(report.status,'completed');
+  assert.equal(report.status,broken==='readback'?'error':'completed');
   return {live,plan,writes,checks,report};
 }
 
+test('all-market review migrates even unchanged prices, guards the previous route, and verifies all switches',async()=>{
+  const opts={allMarkets:true,marketBased:true,current:46};
+  const f=await review(opts);
+  assert.equal(f.writes.length,1);
+  assert.equal(f.checks,3);
+  assert.equal(f.plan.rows[0].venue,'all');
+  assert.equal(f.plan.rows[0].pendingVenue,undefined);
+  assert.deepEqual(f.plan.rows[0].partialFlags,venueFlags('all'));
+  for(const name of ['autobuyTg','autobuyMrkt','autobuyPortals'])assert.equal(f.live[name],true);
+  assert.equal(f.live.autobuyTonnel,false);
+  assert.equal(f.live.portalsAutobuyQuantity,1);
+  assert.equal(f.live.portalsAutobuyMaxPrice,46);
+  for(const changed of [{edit:s=>{s.autobuyTg=true;}},{change:s=>{s.autobuyPortals=true;}},
+    {edit:s=>{s.portalsAutobuy=false;}},{broken:'history'},{broken:'market'}])
+   assert.deepEqual((await review({...opts,...changed})).writes,[]);
+  const limited=await review({...opts,current:40,configure:r=>{r.ownerCeiling=41;}});
+  assert.equal(limited.live.portalsAutobuyMaxPrice,41);
+});
+test('a provider ignoring any one of the three switches never promotes the pending venue to verified',async()=>{
+  const f=await review({marketBased:true,allMarkets:true,broken:'readback'});
+  assert.equal(f.writes.length,1);
+  assert.equal(f.plan.rows[0].pendingVenue,'all');
+  assert.equal(f.plan.rows[0].venue,'mrkt');
+  assert.equal(f.plan.rows[0].partialPrice,40);
+  assert.equal(f.report.changed,0);
+});
 test('new daily market review ignores stale caps but publishes first and protects changed slots',async()=>{
   const cfg={marketBased:true,configure:r=>{r.ceiling=40;}};
   const f=await review(cfg);

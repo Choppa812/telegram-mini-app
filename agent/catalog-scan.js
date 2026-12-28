@@ -39,7 +39,7 @@ function observedModels(items){
 
 // Read-only inventory and sales discovery. A scan is not a trading plan.
 export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>setTimeout(r,ms)),
-  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false,limitDiscovery=false,filterLocally=false,modelOffset=0,modelTake=0}={}) {
+  now=Date.now(),maxPages=10000,onCollection=async()=>{},offset=0,limit=Infinity,backdrop,historyOnly=false,limitDiscovery=false,allMarkets=false,filterLocally=false,modelOffset=0,modelTake=0}={}) {
   if(!key)throw new Error('API_KEY_MISSING');
   const request=async(path,body)=>{
     // Same history and collection pacing as the independent catalogue scan.
@@ -143,7 +143,7 @@ export async function scanCatalog(key,{fetcher=fetch,pause=ms=>new Promise(r=>se
         const result={model,backdrop,week:summary(items),day:summary(items.filter(s=>Date.parse(s.soldAt)>=now-86400000)),
           discovery:combinationSummary(items),...observedModels(items)};
         if(limitDiscovery&&row.complete&&backdrop==='Black')
-          result.limitEvidence=limitEvidence({collection:row.collection,model,backdrop},items,now);
+          result.limitEvidence=limitEvidence({collection:row.collection,model,backdrop},items,now,allMarkets);
         return result;
       });
       row.observedSales=sales.length;

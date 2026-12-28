@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reviewContext,reviewOnce} from './refill.js';
-const at=Date.parse('2026-12-27T22:01:00Z');
+const at=Date.parse('2026-12-28T05:01:00Z');
 const day='2026-12-28';
 function mock(){
  const reports=new Map(),queue=[];
  const plan={status:'completed',partial:true};
- const store={marketBased:true,isPaused:async()=>false,isAutopilotEnabled:async()=>true,
+ const store={allMarkets:true,marketBased:true,isPaused:async()=>false,isAutopilotEnabled:async()=>true,
   getResearchRun:async()=>null,getActiveResearchPlan:async()=>plan,
   getDayReport:async key=>reports.get(key),saveDayReport:async(key,data)=>reports.set(key,data)};
  return {store,key:'mock',plan,queue,enqueue:async(t,m,o)=>queue.push({t,m,o})};
@@ -30,7 +30,8 @@ test('supplementary scheduled review shares safety guards and never consumes the
 });
 test('extra run expires and respects pause, manual mode and in-flight work',async()=>{
  for(const change of [c=>c.store.isPaused=async()=>true,c=>c.store.isAutopilotEnabled=async()=>false,
-  c=>c.plan.status='applying',c=>c.plan.reservePolicy={hold:{}},c=>c.store.getResearchRun=async()=>({status:'running'})]){
+  c=>c.plan.status='applying',c=>c.store.allMarkets=false,c=>c.plan.rows=[{pendingMarketPrice:22}],
+  c=>c.plan.reservePolicy={hold:{}},c=>c.store.getResearchRun=async()=>({status:'running'})]){
   const c=mock();change(c);
   await reviewOnce(c,at,assert.fail);
  }

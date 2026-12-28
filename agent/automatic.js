@@ -86,6 +86,7 @@ export async function stopPendingAuto(store){
 // The old market and subsequent fills may have changed during discovery.
 // A fresh daily checkpoint and unchanged inventory are mandatory.
 export async function publishAutomatic(run,{store,key,enqueue,accountReader=readSatellite,now=Date.now()}){
+ if(store.allMarkets&&!run.allMarkets)return 'Для всех площадок нужен новый расчёт. Ставки сохранены.';
  if(!run.automatic||run.previewOnly||!run.weekly||run.maxPerCollection!==3||!run.scheduledDay||
     day(now)!==run.scheduledDay||run.studyError||run.retryIndices||
     !valid(run.startedAt)||!valid(run.finishedAt)||run.finishedAt<run.startedAt||run.finishedAt>now||
@@ -101,7 +102,7 @@ export async function publishAutomatic(run,{store,key,enqueue,accountReader=read
   const schedule=async plan=>{
    if(plan.status!=='applying')return 'План уже обработан.';
    await enqueue('catalog-scan',{kind:'research-apply',run:plan.id,index:plan.index},
-    {idempotencyKey:'apply:'+plan.id+':'+plan.index,retentionSeconds:604800});
+    {idempotencyKey:'apply:'+plan.id+':'+plan.index,retentionSeconds:604800,...(plan.allMarkets?{delaySeconds:4}:{})});
    return null;
   };
   if(old?.id===run.id&&old.automatic)return schedule(old);
@@ -133,6 +134,7 @@ export async function publishAutomatic(run,{store,key,enqueue,accountReader=read
     return 'Состав или баланс изменился. Новых ставок нет.';
   if(!mapping.additions.length&&!mapping.retained.length)return 'Нет слотов для автоматического управления.';
   const plan={id:run.id,status:mapping.additions.length?'applying':'completed',automatic:true,
+   ...(run.allMarkets?{allMarkets:true}:{}),
    ...(run.marketBased&&run.poolVersion===1?{marketBased:true,poolVersion:1}:{}),
    authority:'weekly-v1',partial:true,index:0,rows:mapping.rows,
    vacancies:subs.data.filter(s=>allowed.includes(s._id)&&!mapping.additions.some(a=>a.subscriptionId===s._id)).map(partialSlotSnapshot),

@@ -73,13 +73,13 @@ test('learning uses future events only, distinct instances and complete windows,
  assert.ok(feedbackFor(samples[0],samples,[],at+5*DAY).score>0);
  assert.ok(feedbackFor(samples[0],samples.map(r=>({...r,result:'slow'})),[],at+5*DAY).score<0);
 });
-async function fixture(manual=false,prices){
+async function fixture(manual=false,prices,allMarkets=false){
  const at=Date.now(),day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow'}).format(at);
  let run=null,plan={id:'old',status:'completed',rows:[]},memo=null;
  const live=[{_id:'a'.repeat(24),portalsAutobuy:false,portalsAutobuyQuantity:0,...venueFlags(null)}];
  const queue=[],sent=[],writes=[];
  const switcher={enabled:true,paused:false};
- const store={isPaused:async()=>switcher.paused,isAutopilotEnabled:async()=>switcher.enabled,
+ const store={allMarkets,isPaused:async()=>switcher.paused,isAutopilotEnabled:async()=>switcher.enabled,
   getActiveResearchPlan:async()=>clone(plan),saveActiveResearchPlan:async p=>{plan=clone(p);},
   getResearchRun:async()=>clone(run),saveResearchRun:async r=>{run=clone(r);},
   acquireCatalogLease:async()=>1,releaseCatalogLease:noop,acquireBidLease:async()=>2,releaseBidLease:noop,
@@ -97,13 +97,34 @@ async function fixture(manual=false,prices){
  const h=history(at,prices);
  const deps={store,accountReader,key:'mock',enqueue:async(_,m)=>queue.push(m),send:async m=>sent.push(m),
   scan:async()=>({catalogTotal:1,startedAt:new Date().toISOString(),collections:[{complete:true,collection:'Card',
-   combinations:[{...target,week:h.week,day:h.day,distinctWeek:9,limitEvidence:limitEvidence(target,h.valueSales,at)}]}]}),
+   combinations:[{...target,week:h.week,day:h.day,distinctWeek:9,limitEvidence:limitEvidence(target,h.valueSales,at,allMarkets)}]}]}),
   variantReader:async()=>clone(h),marketReader:async()=>market(Date.now()),supplyReader:async()=>({})};
  deps.apply=(slot,key,options)=>applyPortfolioSlot(slot,key,{...options,fetcher,marketReader:deps.marketReader,variantReader:deps.variantReader,pause:noop});
  await startResearch({...deps,all:true,scheduledDay:manual?undefined:day});
  while(queue[0]?.kind==='research')await processResearchStep(queue.shift(),deps);
  return {get plan(){return plan;},get run(){return run;},queue,deps,writes,sent,live,switcher,account};
 }
+test('joint pricing survives a full scan, publication, readback and retries as one all-market order',async()=>{
+ const f=await fixture(false,Array(9).fill(50),true);
+ assert.equal(f.plan.allMarkets,true,JSON.stringify(f.sent));
+ assert.equal(f.plan.rows[0].venue,'all');
+ assert.equal(f.plan.reservePolicy.terms.allMarkets,true);
+ const m=f.queue.shift();
+ await processResearchApply(m,f.deps);
+ await processResearchApply(m,f.deps);
+ assert.equal(f.writes.length,1);
+ assert.equal(f.plan.status,'completed');
+ for(const [k,v] of Object.entries(venueFlags('all')))assert.equal(f.writes[0][k],v);
+ assert.equal(f.writes[0].portalsAutobuyQuantity,1);
+ assert.equal(f.writes[0].portalsAutobuyMaxPrice,46);
+ assert.equal(f.run.lesson.tracked,1);
+ assert.equal(f.plan.rows[0].partialPrice,46);
+ assert.deepEqual(f.plan.rows[0].partialFlags,venueFlags('all'));
+ const g=await fixture(false,undefined,true);
+ g.deps.marketReader=async()=>{const m=market(Date.now());m.rows[2].error='HTTP_503';m.ok=false;return m;};
+ await processResearchApply(g.queue.shift(),g.deps);
+ assert.deepEqual(g.writes,[]);
+});
 test('manual scan in auto mode evaluates the same policy with no publishing, no order and no confirmation',async()=>{
  const f=await fixture(true);
  assert.equal(f.plan.id,'old');assert.equal(f.run.previewOnly,true);

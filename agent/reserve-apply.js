@@ -3,7 +3,7 @@
 import {createHash} from 'node:crypto';
 import {readSatellite} from './satellite.js';
 import {applyPortfolioSlot} from './portfolio.js';
-import {venueLabel,supportsVenue} from './value-policy.js';
+import {venueLabel,supportsBidVenue} from './value-policy.js';
 import {isPartialFree,samePartialSlot,overlapsPartial} from './partial-plan.js';
 import {approvalDeadline} from './research-confirmation.js';
 import {matchesPlan} from './apply-status.js';
@@ -18,6 +18,7 @@ export function reservePolicy(run,mapping,token){
  const terms={version:1,run:run.id,confirmation:token,expiresAt:approvalDeadline(run),
   ...(run.maxPerCollection===3?{independentModels:true}:{}),
   ...(run.automatic?{automatic:true}:{}),
+  ...(run.allMarkets?{allMarkets:true}:{}),
   ...(pool?{poolVersion:1,publicReserves:mapping.reserves.length}:{}),
   inventory:run.slots.map(s=>s._id).sort(),candidates:pool?[...mapping.reserves,...(mapping.alternates??[])]:mapping.reserves};
  return {terms,hash:digest(terms),used:[],pending:[],serial:0};
@@ -28,6 +29,7 @@ function permitted(plan,now){
   !plan?.automatic&&!!plan?.approvalToken&&t?.confirmation===plan.approvalToken;
  return !!t&&t.version===1&&plan.partial===true&&t.run===plan.id&&authorized&&
   t.expiresAt>now&&p.hash===digest(t)&&!p.hold&&!p.cancelled&&Array.isArray(t.candidates)&&
+  !!t.allMarkets===!!plan.allMarkets&&t.candidates.every(r=>!!t.allMarkets===(r.venue==='all'))&&
   (t.poolVersion===1?plan.poolVersion===1&&plan.marketBased===true&&t.automatic&&
    Number.isSafeInteger(t.publicReserves)&&t.publicReserves>=0&&t.publicReserves<=10&&
    t.candidates.every(r=>r.weekly&&r.automatic&&r.proofKind==='liquid'&&r.backdrop==='Black'&&!r.paperOnly):
@@ -81,7 +83,7 @@ function choose(plan,job,row,slots){
  }
  for(let i=job.candidate;i<p.terms.candidates.length;i++){
   const candidate=p.terms.candidates[i];
-  if(p.used.includes(i)||p.exhausted?.includes(i)||candidate.backdrop!=='Black'||!supportsVenue(candidate.venue))continue;
+  if(p.used.includes(i)||p.exhausted?.includes(i)||candidate.backdrop!=='Black'||!supportsBidVenue(candidate.venue))continue;
   if(slots.filter(s=>s.collectionName===candidate.collection&&s.portalsAutobuy===true).length>=3)continue;
   if(slots.some(s=>s.portalsAutobuy===true&&overlapsPartial(s,candidate)))continue;
   job.candidate=i;
@@ -128,6 +130,8 @@ export async function processReserve(message,{store,key,send,enqueue,apply=apply
   }else{
    const candidate=choose(plan,job,row,slots);
    if(!candidate)finish(`Слот №${job.slot} остаётся свободным. Подходящий запас исчерпан.`);
+   else if(((store.allMarkets||plan.allMarkets)&&candidate.venue!=='all')||(!plan.allMarkets&&candidate.venue==='all'))
+    finish(`Слот №${job.slot} ждёт расчёта по всем рынкам.`);
    else if(plan.automatic&&(!candidate.automatic||!candidate.weekly))finish('Не удалось проверить правила замены. /applystatus');
    else{
     const beforeWrite=async({price,slots:current}={})=>{

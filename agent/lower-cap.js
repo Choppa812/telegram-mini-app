@@ -29,7 +29,7 @@ export async function lowerCap({store,key,collection,model,limit,reader=readSate
     const initial=await readTarget();
     if(await store.isPaused())return 'Автонастройка на паузе. Ставка не изменена.';
     if(ceiling<target.ceiling){
-      await store.saveActiveResearchPlan({...plan,rows:plan.rows.map(row=>row===target?{...row,ceiling}:row)});
+      await store.saveActiveResearchPlan({...plan,rows:plan.rows.map(row=>row===target?{...row,ceiling,...(store.allMarkets?{ownerCeiling:ceiling}:{})}:row)});
     }
     const confirm=`${label(collection,model)}. Потолок в плане ${money(ceiling)} TON.`;
     try{
@@ -47,7 +47,7 @@ export async function lowerCap({store,key,collection,model,limit,reader=readSate
       const verified=await readTarget();
       if(Number(verified.portalsAutobuyMaxPrice)!==ceiling)throw Error('PRICE_NOT_VERIFIED');
       if(target.partial)await store.saveActiveResearchPlan({...plan,rows:plan.rows.map(row=>
-       row===target?{...row,ceiling,partialPrice:ceiling}:row)});
+       row===target?{...row,ceiling,partialPrice:ceiling,...(store.allMarkets?{ownerCeiling:ceiling}:{})}:row)});
       return `${confirm} Gift Satellite подтверждает ставку ${money(ceiling)} TON.`;
     }catch{
       return `${confirm} Фактическую ставку подтвердить не удалось. /positions показывает текущие настройки.`;

@@ -18,7 +18,7 @@ export function reportText(report) {
   if(report.status==='completed'&&Number.isInteger(report.checked)){
     const time=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
     const at=Number.isFinite(Date.parse(report.date))?' · '+time.format(Date.parse(report.date))+' МСК':'';
-    const details=(report.details??[]).filter(s=>/неподтвержд|не подтвержд|сбой|требуется|без изменений из-за/i.test(s));
+      const details=(report.details??[]).filter(s=>/неподтвержд|не подтвержд|сбой|требуется|без изменений из-за|По API включено/i.test(s));
     return [`Пересчёт Black${at}`,`Проверено ${report.checked} · изменений ${report.changed??0}`,
       ...details.slice(-2),'Сверить слоты · /applystatus'].join('\n');
   }

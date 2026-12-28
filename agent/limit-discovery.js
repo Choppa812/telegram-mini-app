@@ -1,5 +1,5 @@
 import { BUY_FEE, BUY_MARKETS } from './opportunities.js';
-import { limitSales } from './limit-value.js';
+import { limitSales,allMarketCosts } from './limit-value.js';
 
 const HOUR=3600000, DAY=24*HOUR;
 const positive=n=>Number.isFinite(n)&&n>0;
@@ -7,12 +7,12 @@ const validName=name=>typeof name==='string'&&name.trim()&&/^[^\p{C}\\/]{1,80}$/
 
 // Keep only summaries of completed sales. A gift resold on another venue
 // counts once, on its latest venue, using the same rules as final valuation.
-export function limitEvidence(target,items,now){
+export function limitEvidence(target,items,now,allMarkets=false){
   if(target.backdrop!=='Black'||!validName(target.collection)||!validName(target.model))return [];
-  const sales=limitSales(target,items,now,7);
+  const sales=limitSales(target,items,now,7,allMarkets);
   if(sales.length<3)return [];
-  return Object.keys(BUY_MARKETS).flatMap(market=>{
-    const local=sales.filter(s=>s.market===market);
+  return (allMarkets?['all']:Object.keys(BUY_MARKETS)).flatMap(market=>{
+    const local=allMarkets?sales:sales.filter(s=>s.market===market);
     if(!local.length)return [];
     const prices=local.map(s=>s.price).sort((a,b)=>a-b);
     return [{market,week:local.length,day:local.filter(s=>s.time>=now-DAY).length,
@@ -20,17 +20,19 @@ export function limitEvidence(target,items,now){
   });
 }
 
-function priority(evidence,balance,now,fees){
+function priority(evidence,balance,now,fees,allMarkets){
   if(!Array.isArray(evidence))return 0;
   const seen=new Set();
   let total=0,best=0;
   for(const s of evidence){
-    if(!s||!Object.hasOwn(BUY_MARKETS,s.market)||seen.has(s.market)||
+    if(!s||(allMarkets?s.market!=='all':!Object.hasOwn(BUY_MARKETS,s.market))||seen.has(s.market)||
       !Number.isSafeInteger(s.week)||s.week<1||!Number.isSafeInteger(s.day)||s.day<0||s.day>s.week||
       !Number.isFinite(s.first)||!Number.isFinite(s.latest)||s.first<now-7*DAY||s.latest>now||s.first>s.latest||
       !positive(s.low)||!positive(s.median)||s.low>s.median)continue;
     seen.add(s.market);
-    const {blocked,buyFee=BUY_FEE,transfer=0,sellFee=.02,delayHours=0}=fees?.[s.market]??{};
+    const cost=allMarkets?allMarketCosts(fees):fees?.[s.market]??{};
+    if(!cost)continue;
+    const {blocked,buyFee=BUY_FEE,transfer=0,sellFee=.02,delayHours=0}=cost;
     if(blocked||![buyFee,transfer,sellFee,delayHours].every(n=>Number.isFinite(n)&&n>=0)||
       buyFee>=1||sellFee>=1||delayHours>=72)continue;
     total+=s.week;
@@ -48,13 +50,13 @@ function priority(evidence,balance,now,fees){
 }
 
 // Return names for detailed research only, never a quote or a slot change.
-export function limitCandidates(row,balance,now=Date.now(),fees={}){
+export function limitCandidates(row,balance,now=Date.now(),fees={},allMarkets=false){
   if(row?.complete!==true||!validName(row.collection)||!Array.isArray(row.combinations)||
      !positive(balance)||!Number.isFinite(now))return [];
   const candidates=new Map();
   for(const c of row.combinations){
     if(c?.backdrop!=='Black'||!validName(c.model))continue;
-    const limitPriority=priority(c.limitEvidence,balance,now,fees);
+    const limitPriority=priority(c.limitEvidence,balance,now,fees,allMarkets);
     if(limitPriority>(candidates.get(c.model)?.limitPriority??0))
       candidates.set(c.model,{collection:row.collection,model:c.model,backdrop:'Black',limitPriority});
   }

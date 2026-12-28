@@ -80,7 +80,8 @@ function inventoryText(run,now){
   lines.push(`Уже работают · №${p.matched.join(', ')}.`);
  if(p.unmanaged)lines.push(`Вне автоматического управления — ${p.unmanaged}.`);
  if(p.additions.length||p.reserves.length)lines.push('','Лимит → ориентир продажи (+запас после расчётных расходов), TON',
-  run.marketBased?'Количество сделок за неделю на выбранной площадке.': 'Спрос за неделю — продажи по цели в течение 72 ч после сделок в лимите.');
+  run.allMarkets?'Единая ставка для Telegram, Portals и MRKT. Цены и продажи за неделю учитывают также Onchain.':
+   run.marketBased?'Количество сделок за неделю на выбранной площадке.': 'Спрос за неделю — продажи по цели в течение 72 ч после сделок в лимите.');
  lines.push(...p.additions.map(r=>`№${r.slot} · ${line(r)}`));
  if(p.reserves.length)lines.push('','Запасные по приоритету',...p.reserves.map((r,i)=>`З${i+1} · ${line(r)}`));
  if(run.automatic)return [...lines,'','Прогноз по сделкам. Фактические ставки · /applystatus'].join('\n');

@@ -24,8 +24,9 @@ function independentDays(rows){
 
 export function historyDepthEvidence(target,history,{now=Date.now(),venue,exit}={}){
  const market=marketName(venue),historyDays=history?.historyDays;
+ const allMarkets=market==='all';
  if(target?.backdrop!=='Black'||!key(target.collection)||typeof target.model!=='string'||!target.model.trim()||
-    !supportsVenue(market)||target.venue!=null&&marketName(target.venue)!==market||
+    !allMarkets&&(!supportsVenue(market)||target.venue!=null&&marketName(target.venue)!==market)||
     !Number.isSafeInteger(now)||now<=0||!Number.isFinite(exit)||exit<=0||
     !history?.ok||!history.complete||![14,30].includes(historyDays)||!Array.isArray(history.valueSales)||
     [history.collection,history.collectionName].some(n=>n!=null&&key(n)!==key(target.collection))||
@@ -38,7 +39,8 @@ export function historyDepthEvidence(target,history,{now=Date.now(),venue,exit}=
   (s.collectionName??s.collection??history.collection??history.collectionName)!=null&&
   (s.modelName??s.model??history.model??history.modelName)!=null&&
   (s.backdropName??s.backdrop??history.backdrop??history.backdropName)!=null);
- const local=limitSales(target,source,now,historyDays).filter(s=>s.market===market);
+ const sales=limitSales(target,source,now,historyDays,allMarkets);
+ const local=allMarkets?sales:sales.filter(s=>s.market===market);
  const fortnight=local.filter(s=>s.time>=now-14*DAY);
  const week=fortnight.filter(s=>s.time>=now-7*DAY);
  const recent=week.filter(s=>s.time>=now-3*DAY);

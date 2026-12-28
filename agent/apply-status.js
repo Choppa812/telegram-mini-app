@@ -1,9 +1,10 @@
 import {readSatellite} from './satellite.js';
-import { matchesVenue,venueLabel,sameBuySwitches } from './value-policy.js';
+import { buyVenueStatus,matchesVenue,venueLabel,sameBuySwitches } from './value-policy.js';
 
 const reasons = {
  TEMPORARY_MARKET_UNAVAILABLE:'временная ошибка площадки',MARKET_ACCESS_DENIED:'нет доступа к площадке',
- NO_VERIFIED_VENUE:'на указанной площадке больше нет подтверждения спроса, замена пропущена',
+ NO_VERIFIED_VENUE:'рыночные данные не подтверждают условия ставки',
+ INSUFFICIENT_UNIQUE_SALES:'недостаточно продаж разных экземпляров',UNKNOWN_ROUTE_COSTS:'не удалось учесть расходы на всех площадках',
  INSUFFICIENT_EXACT_SALES:'недостаточно продаж',BALANCE_INSUFFICIENT_FOR_SINGLE_PURCHASE:'недостаточно баланса',
  AWAITING_MANUAL_ACTIVATION:'ожидает применения',EXACT_MARKET_UNAVAILABLE:'нет полных данных площадок',
  EXACT_MARKET_EMPTY:'нет предложений',EXACT_SALES_UNAVAILABLE:'нет полной истории продаж',
@@ -54,12 +55,13 @@ export async function applyStatus({store,key,reader=readSatellite}){
   throw Error('ACCOUNT_READ_FAILED');
  }
  const actual=new Map(response.data.map(s=>[s._id,s])),results=new Map((plan.results||[]).map(r=>[r.slot,r]));
- let active=0,chill=0;const lines=[],different=[],off=[];
+ let active=0,chill=0,allVerified=0;const lines=[],different=[],off=[];
+ const allPlanned=plan.rows.filter(r=>r.venue==='all').length;
  const enabledSlots=response.data.filter(s=>s.portalsAutobuy===true);
  const plannedIds=new Set(plan.rows.map(r=>r.subscriptionId));
  for(const r of plan.rows){
   const s=actual.get(r.subscriptionId),enabled=matchesPlan(s,r);
-  if(enabled){active++;if(r.collection==='Chill Flame')chill++;}
+  if(enabled){active++;if(r.collection==='Chill Flame')chill++;if(r.venue==='all')allVerified++;}
   else if(s?.portalsAutobuy===true)different.push(r.slot);
   else if(s?.portalsAutobuy===false)off.push(r.slot);
   const result=results.get(r.slot);
@@ -68,7 +70,9 @@ export async function applyStatus({store,key,reader=readSatellite}){
   const detail=!s?'слот отсутствует в API':enabled?amount:s.portalsAutobuy===true
    ?`отличается от плана. Включено ${s.collectionName} / ${s.modelNames?.join(', ')||'любая модель'} / ${s.backdropNames?.join(', ')||'любой фон'}, ${amount}${sameGift(s,r)&&price>r.ceiling?' (выше потолка '+r.ceiling+' TON)':''}`
    :reasons[result?.reason]||'не включён';
-  lines.push(`${r.slot}. ${r.collection} / ${r.model}${r.venue?' · '+venueLabel(r.venue):''}: ${detail}`);
+  const expected=r.venue?' · '+(enabled?'':'план — ')+(r.venue==='all'?'все три площадки':venueLabel(r.venue)):'';
+  const observed=!enabled&&s?.portalsAutobuy===true&&r.venue?' · площадки по API — '+buyVenueStatus(s).summary:'';
+  lines.push(`${r.slot}. ${r.collection} / ${r.model}${expected} — ${detail}${observed}`);
  }
  const extra=response.data.filter(s=>!plannedIds.has(s._id));
  const policy=plan.reservePolicy;
@@ -79,12 +83,14 @@ export async function applyStatus({store,key,reader=readSatellite}){
  return [plan.partial?`Применение частичного плана ${status}. Обработано новых ставок ${plan.index}/${plan.additions.length}. Сохранено прежних в плане — ${plan.retained}.`:
   `Применение плана ${status}. Обработано ${plan.index}/${plan.rows.length}.`,
   `Всего включено по API ${enabledSlots.length}/${response.data.length}. По плану в пределах потолков активных ${active}/${plan.rows.length}, Chill Flame ${chill}.`,
+  ...(allPlanned?[`Единый лимит для ${venueLabel('all')} — API подтвердил ${allVerified}/${allPlanned} ставок. На каждый такой слот предусмотрена одна покупка.`,
+   'Onchain используется для анализа продаж и предложений. Автопокупка там недоступна.']:[]),
   ...(excess.length?['Свыше трёх моделей · '+excess.map(([name,n])=>name+' '+n).join(', ')]:[]),
   ...(policy?[`Запасных в плане — ${policy.terms.publicReserves??policy.terms.candidates.length}. Использовано — ${policy.used.length}.`,
    ...(policy.hold?[`Слот №${policy.hold.slot} требует сверки. Повторная запись заблокирована.`]:
     Date.now()>=policy.terms.expiresAt?['Срок автоматических замен истёк.'] :
     policy.pending.length?[`В очереди на проверку — №${policy.pending.map(j=>j.slot).join(', ')}.`]:[])]:[]),
-  ...(enabledSlots.some(s=>s.autobuyTonnel===true)?['Устаревший флаг Tonnel не учитывается. Для автопокупки проверяются Telegram, Portals и MRKT.']:[]),
+  ...(enabledSlots.some(s=>s.autobuyTonnel===true)?['Устаревший флаг Tonnel не учитывается.']:[]),
   ...(different.length?[`Включены с другими настройками — №${different.join(', ')}.`]:[]),
   ...(off.length?[`Выключены — №${off.join(', ')}.`]:[]),
   ...(plan.partial&&plan.status==='completed'&&plan.rows.some(r=>r.partialSkipped&&off.includes(r.slot))?

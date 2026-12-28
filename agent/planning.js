@@ -1,19 +1,34 @@
 import { readSatellite } from './satellite.js';
 import { fetchReadWithRetry } from './read-retry.js';
+import { buyVenueStatus, matchesVenue, venueLabel } from './value-policy.js';
 
 const BASE = 'https://gift-satellite.dev/api';
 
 export async function readPositions(key, fetcher=fetch) {
   const [slots,profile] = await Promise.all([readSatellite('/user/subscriptions',{},key,'token',fetcher),readSatellite('/user/me',{},key,'token',fetcher)]);
   if (!slots.ok || !Array.isArray(slots.data) || !profile.ok) return {ok:false,statuses:[slots.status,profile.status]};
-  return {ok:true,balance:profile.data?.tonBalance??null,limit:profile.data?.subscriptionLimit??null,autobuyEnabled:profile.data?.isAutobuyEnabled??null,rows:slots.data.map(s=>({name:s.subscriptionName??'',collection:s.collectionName,models:s.modelNames??[],backdrops:s.backdropNames??[],active:s.portalsAutobuy===true,maxPrice:s.portalsAutobuyMaxPrice,quantity:s.portalsAutobuyQuantity,markets:['Tg','Portals','Mrkt'].filter((name,i)=>[s.autobuyTg,s.autobuyPortals,s.autobuyMrkt][i]===true)})),writesPerformed:0};
+  const rows=slots.data.map(s=>{
+    const {markets,summary}=buyVenueStatus(s);
+    return {name:s.subscriptionName??'',collection:s.collectionName,models:s.modelNames??[],backdrops:s.backdropNames??[],
+      active:s.portalsAutobuy===true,maxPrice:s.portalsAutobuyMaxPrice,quantity:s.portalsAutobuyQuantity,
+      markets,marketSummary:summary,allMarkets:matchesVenue(s,'all')};
+  });
+  return {ok:true,balance:profile.data?.tonBalance??null,limit:profile.data?.subscriptionLimit??null,
+    autobuyEnabled:profile.data?.isAutobuyEnabled??null,rows,writesPerformed:0};
 }
 
 export function positionsText(result, filter='') {
   if (!result?.ok) return `Слоты не удалось прочитать: HTTP ${(result?.statuses||[]).join('/')}.`;
   const f=n=>Number.isFinite(n)?n.toFixed(2):'—';
   const rows=result.rows.map((s,i)=>({s,i})).filter(({s})=>!filter||s.collection?.toLowerCase().includes(filter.toLowerCase()));
-  return [`Gift Satellite — текущие слоты. Баланс ${f(result.balance)} TON; слотов ${result.rows.length}/${result.limit??'?'}, глобальный автобай ${result.autobuyEnabled===null?'?':result.autobuyEnabled?'вкл':'выкл'}.`,...rows.map(({s,i})=>`${i+1}. ${s.collection||"пустой слот"}, фон ${s.backdrops.join(',')||'любой'}, модели ${filter?(s.models.join(',')||'любые'):`${s.models.length||'все'} шт.`}, ${s.active?'автобай':'без автобая'} ${f(s.maxPrice)} TON × ${s.quantity??'?'} [${s.markets.join(',')}]`),'Чтение без изменений.'].join('\n');
+  const active=rows.filter(({s})=>s.active);
+  return [`Gift Satellite — текущие слоты. Баланс ${f(result.balance)} TON. Слотов ${result.rows.length}/${result.limit??'?'}, глобальный автобай ${result.autobuyEnabled===null?'?':result.autobuyEnabled?'вкл':'выкл'}.`,
+    ...(active.length?[`Во включённых слотах выбраны все три площадки (${venueLabel('all')}) — ${active.filter(({s})=>s.allMarkets).length}/${active.length}. Лимит и количество общие для площадок одного слота.`]:[]),
+    ...rows.map(({s,i})=>{
+      const models=s.models.length===1?s.models[0]:!s.models.length?'любые модели':filter?s.models.join(', '):`моделей — ${s.models.length}`;
+      return `${i+1}. ${s.collection||'пустой слот'} / ${models} / ${s.backdrops.join(', ')||'любой фон'} · ${s.active?'автобай':'без автобая'} ${f(s.maxPrice)} TON × ${s.quantity??'?'} [${s.marketSummary??s.markets.join(', ')}]`;
+    }),
+    'Чтение без изменений.'].join('\n');
 }
 
 export async function readBlackModels(collection,key,fetcher=fetch,now=new Date(),pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {

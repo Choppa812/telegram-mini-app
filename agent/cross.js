@@ -1,4 +1,12 @@
 const BASE = 'https://gift-satellite.dev/api';
+function listingSerial(item){
+  for(const field of ['giftNumber','number','serial','num','serialNumber']){
+    const raw=item[field];
+    if((typeof raw==='number'||typeof raw==='string')&&/^\d+$/.test(raw)&&
+      Number.isSafeInteger(Number(raw))&&Number(raw)>0)return {number:Number(raw)};
+  }
+  return {};
+}
 export const LISTING_MARKETS = Object.freeze(['tg', 'portals', 'mrkt', 'onchain']);
 export const isRetiredMarket = market => typeof market==='string' && market.toLowerCase()==='tonnel';
 import { fetchReadWithRetry } from './read-retry.js';
@@ -44,11 +52,11 @@ export async function readCrossMarket(collection, key, fetcher = fetch, pause = 
       rows.push({market,error:'INVALID_JSON'}); continue;
     }
     if (!Array.isArray(data)) { rows.push({market,error:'INVALID_RESPONSE_SHAPE'}); continue; }
-    const matched = data.filter(item => item?.backdropName === backdrop && (!model || item?.modelName === model) && (!item.currency || item.currency === 'ton') && Number.isFinite(Number(item.normalizedPrice)) && Number(item.normalizedPrice) > 0)
+    const matched = data.filter(item => item?.backdropName === backdrop && (!model || item?.modelName === model) && (!item.currency || /^(ton|gram)$/i.test(item.currency)) && Number.isFinite(Number(item.normalizedPrice)) && Number(item.normalizedPrice) > 0)
       .sort((a,b)=>Number(a.normalizedPrice)-Number(b.normalizedPrice));
     const listings = matched.map(item => ({ model: item.modelName, price: Number(item.normalizedPrice),
       ...(captureListings && typeof item.slug==='string' && item.slug.length<=100 ? {slug:item.slug} : {}),
-      ...(captureListings && Number.isSafeInteger(item.number??item.giftNumber)&&(item.number??item.giftNumber)>0?{number:item.number??item.giftNumber}:{}) }));
+      ...(captureListings?listingSerial(item):{}) }));
     const floor=listings[0]?.price ?? null;
     const nearFloor = new Set(matched.filter(item=>item.normalizedPrice<=floor*1.08).map(item=>item.slug||item.giftId).filter(Boolean));
     rows.push({ market, count: listings.length, floor, fifth: listings[4]?.price ?? null, distinctNearFloor:nearFloor.size, listings,

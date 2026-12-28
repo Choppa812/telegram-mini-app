@@ -32,6 +32,7 @@ export function runtime(env = process.env, fetcher = fetch) {
     saveLearning:memo=>redis('EVAL',"if redis.call('GET',KEYS[1])~='0' then return 0 end; redis.call('SET',KEYS[2],ARGV[1],'EX',7776000); return 1",2,prefix+'paused',prefix+'forecast-v1',JSON.stringify(memo)),
     // Explicit, production-only policy, independent of both pause and Telegram's global buy switch.
     marketBased:env.BLACK_AUTOPILOT==='weekly-v1'&&env.VERCEL_ENV==='production',
+    allMarkets:env.BLACK_AUTOPILOT==='weekly-v1'&&env.VERCEL_ENV==='production',
     isAutopilotEnabled:async()=>env.BLACK_AUTOPILOT==='weekly-v1'&&env.VERCEL_ENV==='production'&&
       [null,'1'].includes(await redis('GET',prefix+'auto-weekly')),
     setAutopilot:async(id,enabled)=>redis('EVAL',"local old=redis.call('GET',KEYS[1]); if old and tonumber(old)>=tonumber(ARGV[1]) then return 0 end; redis.call('SET',KEYS[1],ARGV[1]); redis.call('SET',KEYS[2],ARGV[2]); return 1",2,prefix+'auto-weekly-update',prefix+'auto-weekly',String(id),enabled?'1':'0'),

@@ -2,12 +2,12 @@ import {applyPortfolio, BASE_PORTFOLIO, loadPortfolio} from './portfolio.js';
 import {dailyReport} from './control.js';
 import {createHash} from 'node:crypto';
 import {deferOrder,scheduleReserve} from './reserve-apply.js';
-import {buySwitches,matchesVenue,knownBuySwitches} from './value-policy.js';
+import {buySwitches,matchesVenue,knownBuySwitches,venueFlags} from './value-policy.js';
+import {readSatellite} from './satellite.js';
 
 const dayOf = date => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
 
-// A scheduled review does not change the stored authorization. In particular,
-// a missing historical venue is never permission to enable another market.
+// Validate the last verified venue before requesting any change of markets.
 function dailyPolicy(row,auto){
   if(row.partial!==true||row.partialSkipped||row.backdrop!=='Black'||!row.subscriptionId||
      !row.collection||!row.model||!Number.isFinite(row.partialPrice)||!Number.isFinite(row.ceiling)||
@@ -15,7 +15,7 @@ function dailyPolicy(row,auto){
      !knownBuySwitches(row.partialFlags)||!buySwitches.every(flag=>typeof row.partialFlags[flag]==='boolean')||
      !buySwitches.some(flag=>row.partialFlags[flag])||
      (row.pricing==='value'?!matchesVenue(row.partialFlags,row.venue):!!row.venue||row.automatic))return null;
-  return {...row,weekly:true,automatic:true,trimExcess:auto,reviewLegacy:!row.automatic};
+  return {...row,weekly:true,automatic:true,trimExcess:auto,reviewLegacy:!row.automatic&&row.venue!=='all'};
 }
 
 // An unfinished addition must never be treated as an approved live row.
@@ -27,7 +27,7 @@ export function verifiedWhileBlocked(plan){
     (r.preserveExisting===true||plan.results?.some(v=>v.slot===r.slot&&v.changed===true&&!v.disabled)));
 }
 
-export async function checkDailySlots({message,store,send,enqueue,key,notifyOnError=false,now=new Date(),apply=applyPortfolio}) {
+export async function checkDailySlots({message,store,send,enqueue,key,notifyOnError=false,now=new Date(),apply=applyPortfolio,reader=readSatellite}) {
   const day=dayOf(now);
   if(message && message.day!==day)return {status:'expired'};
   if(await store.isPaused())return {status:'paused'};
@@ -58,6 +58,7 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         if(auto&&store.marketBased&&policy?.pricing==='value'&&policy.venue){
           Object.assign(policy,{proofKind:'liquid',reviewLegacy:false,refreshMarketCap:true,
             limitMode:true,minDay:0,minWeek:3,allowWatch:true});
+          if(store.allMarkets&&policy.venue!=='all')policy.expandMarkets=true;
         }
         const uncertain=Boolean(state.pendingWrite||row.pendingMarketPrice!=null);
         let step;
@@ -67,7 +68,7 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
           const deadline=AbortSignal.timeout(140000);
           const fetcher=(url,options={})=>fetch(url,{...options,signal:options.signal?AbortSignal.any([options.signal,deadline]):deadline});
           try {
-            step=await apply(key,{portfolio:[policy],fetcher,continueOnMarketError:true,beforeWrite:async({price,expectedExit}={})=>{
+            step=await apply(key,{portfolio:[policy],fetcher,continueOnMarketError:true,beforeWrite:async({price,expectedExit,venue}={})=>{
               deadline.throwIfAborted();
               if(auto&&!await store.isAutopilotEnabled())throw Error('AUTOMATION_PAUSED');
               await beforeWrite();
@@ -79,6 +80,10 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
                 row.ceiling=Math.max(row.partialPrice,price);
                 row.pendingMarketPrice=price;
                 row.pendingExit=expectedExit;
+                if(policy.expandMarkets||row.venue==='all'){
+                  if(venue!=='all')throw Error('INVALID_VALUE_TARGET');
+                  row.pendingVenue='all';
+                }
                 await store.saveActiveResearchPlan(plan);
               }
               state.pendingWrite=true;
@@ -97,12 +102,20 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
           if(step.disabled){
             row.partialSkipped=true;
             if(step.disabledSnapshot)row.vacant=step.disabledSnapshot;
-            if(step.disabledSnapshot&&auto===!!plan.automatic&&
+            if(step.disabledSnapshot&&auto===!!plan.automatic&&(!store.allMarkets||plan.allMarkets)&&
                deferOrder(plan,row,'INSUFFICIENT_EXACT_SALES',Date.now(),step.disabledSnapshot))
               step.details.push(`№${row.slot} — после пересчёта проверю утверждённые запасные варианты.`);
           }else if(Number.isFinite(step.lastPrice)&&step.lastPrice>0){
             row.partialPrice=step.lastPrice;
             if(policy.refreshMarketCap&&row.pendingMarketPrice===step.lastPrice){
+              if(row.pendingVenue==='all'){
+                if(step.lastVenue!=='all')throw Error('PORTFOLIO_WRITE_NOT_VERIFIED');
+                Object.assign(row,{venue:'all',partialFlags:venueFlags('all'),proofKind:'liquid',
+                  weekly:true,limitMode:true,allowWatch:true,minDay:0,minWeek:3});
+                delete row.pendingVenue;
+                delete row.fallbackAllowed;
+                delete row.fallbackSnapshot;
+              }
               row.ceiling=step.lastPrice;
               row.expectedExit=row.pendingExit;
               delete row.pendingMarketPrice;
@@ -122,6 +135,19 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
         if(plan?.reservePolicy&&!await store.isPaused()&&(!plan.automatic||await store.isAutopilotEnabled()))
           await scheduleReserve(plan,enqueue);
         const details=state.details.slice(-9);
+        if(store.allMarkets&&await store.isAutopilotEnabled?.()&&!await store.isPaused()){
+          // Re-read the whole account, including orders outside our plan.
+          // Only count verified single-item subscriptions on the three buy venues.
+          try{
+            const result=await reader('/user/subscriptions',{},key,'token');
+            if(!result?.ok||!Array.isArray(result.data))throw Error('ACCOUNT_READ_FAILED');
+            const live=result.data.filter(s=>s.portalsAutobuy===true);
+            const joint=live.filter(s=>s.portalsAutobuyQuantity===1&&Number(s.portalsAutobuyMaxPrice)>0&&matchesVenue(s,'all'));
+            const summary={active:live.length,all:joint.length,total:result.data.length};
+            console.info('Black venue verification '+JSON.stringify(summary));
+            details.push(`По API включено ${summary.active}/${summary.total} · на всех трёх площадках ${summary.all}`);
+          }catch{details.push('Сбой итоговой сверки площадок. Проверьте /positions.');}
+        }
         if(blocked)details.push('Проверены только ранее подтверждённые слоты. Остальные не изменялись. /applystatus — сверка.');
         if(state.uncertain?.length)details.push('Проверьте неподтверждённые записи в /positions: '+state.uncertain.join(', '));
         return {...state,details};

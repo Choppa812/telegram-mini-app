@@ -4,7 +4,7 @@ import {matchesPlan,sameGift} from './apply-status.js';
 import {BUY_MARKETS} from './opportunities.js';
 import {validPartialCoverage} from './fallback-pricing.js';
 import {validPoolEvidence} from './pool-evidence.js';
-import {VALUE_VERSION,giftKey,supportsVenue,venueFlags,sameBuySwitches,knownBuySwitches,buySwitches} from './value-policy.js';
+import {VALUE_VERSION,giftKey,supportsBidVenue,matchesVenue,venueFlags,sameBuySwitches,knownBuySwitches,buySwitches} from './value-policy.js';
 
 const DAY=86400000;
 const validName=value=>typeof value==='string'&&value.trim().length>0;
@@ -69,7 +69,9 @@ function validLimit(r,run){
     !positive(v.exit)||!positive(v.minMargin)||!positive(v.net)||!positive(run.balance)||
     ![v.buyFee,v.sellFee,v.transfer].every(n=>Number.isFinite(n)&&n>=0)||v.buyFee>=1||v.sellFee>=1)return false;
  const cost=r.ceiling*(1+Math.max(.03,v.buyFee))+v.transfer;
- const liquid=automaticPool(run)&&run.marketBased===true&&r.weekly?.proof?.kind==='liquid';
+ const liquid=(automaticPool(run)||run.allMarkets===true)&&run.marketBased===true&&r.weekly?.proof?.kind==='liquid';
+ if((v.market==='all')!==!!run.allMarkets||run.allMarkets&&(!liquid||!validPoolEvidence(r)||
+    r.market?.ok!==true||!positive(r.weekly.cap)||r.ceiling>r.weekly.cap||v.routeWeek!==v.week))return false;
  // For a verified liquid quote the percentage applies to purchase cost.
  // Do not impose a second percentage on the resale price.
  const threshold=liquid?1.5:Math.max(1.5,v.exit*(v.crossCheck||v.demand<3?.05:.04));
@@ -92,7 +94,7 @@ export function eligiblePoolQuote(run,r,now){
     (run.marketBased===true?r.weekly.proof?.kind!=='liquid'||r.value.mode!=='limit':
      r.ceiling>(run.approvedCaps?.[giftKey(r)]??Infinity)))return false;
  const v=r.value;
- if(!supportsVenue(v.market)||!positive(v.price)||r.ceiling>v.price||
+ if(!supportsBidVenue(v.market)||!positive(v.price)||r.ceiling>v.price||
     !Number.isSafeInteger(v.day)||!Number.isSafeInteger(v.week)||v.day<0||v.day>v.week||
     (v.mode==='limit'?!validLimit(r,run):v.day<2||v.week<8)||
     ![v.buyFee,v.sellFee,v.transfer].every(x=>Number.isFinite(x)&&x>=0)||v.buyFee>=1||v.sellFee>=1||
@@ -119,7 +121,8 @@ function validateResearch(run,now){
   if(r.paperOnly||r.value?.paperOnly)throw Error('PAPER_ONLY');
   if(pooled&&!eligiblePoolQuote(run,r,now))throw Error('INVALID_VALUE_TARGET');
   if(r.fallbackAllowed&&run.reserveTarget!==10)throw Error('INVALID_VALUE_TARGET');
-  if(!validName(r.collection)||!validName(r.model)||!supportsVenue(r.value?.market)||
+  if((r.value?.market==='all')!==!!run.allMarkets||run.allMarkets&&r.value?.mode!=='limit')throw Error('INVALID_VALUE_TARGET');
+  if(!validName(r.collection)||!validName(r.model)||!supportsBidVenue(r.value?.market)||
      !positive(r.ceiling)||!positive(r.value.price)||r.ceiling>r.value.price||
      !Number.isSafeInteger(r.value.day)||!Number.isSafeInteger(r.value.week)||
      r.value.day>r.value.week||
@@ -176,7 +179,7 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
    unmanaged.push(number.get(slot._id));
    continue;
   }
-  if(old.pricing==='value'?!supportsVenue(old.venue):old.venue)throw Error('PARTIAL_PREVIOUS_PLAN');
+  if(old.pricing==='value'?!supportsBidVenue(old.venue):old.venue)throw Error('PARTIAL_PREVIOUS_PLAN');
   retained.push({...old,slot:number.get(slot._id),preserveExisting:true,partial:true,
     partialPrice:Number(slot.portalsAutobuyMaxPrice),
     partialFlags:Object.fromEntries(flags.map(k=>[k,slot[k]])),replaces:partialSlotSnapshot(slot)});
@@ -188,7 +191,8 @@ export function partialPlan(run,slots=run?.slots,previous=null,now=Date.now()){
   const existing=active.filter(s=>overlapsPartial(s,row));
   if(existing.length){
    const slot=existing[0];
-   if(existing.length===1&&unfilteredPartial(slot)&&matchesPlan(slot,row)&&slot[BUY_MARKETS[row.value.market]]===true)
+   if(existing.length===1&&unfilteredPartial(slot)&&matchesPlan(slot,row)&&
+      (row.value.market==='all'?matchesVenue(slot,'all'):slot[BUY_MARKETS[row.value.market]]===true))
     matched.push(number.get(slot._id));
    else skip(row,'ACTIVE_CONFLICT');
    continue;
