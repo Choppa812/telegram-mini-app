@@ -50,7 +50,9 @@ export async function dashboard({store,key,reader=readPositions}) {
  return [
   `${paused?'Настройка на паузе':'Настройка включена'} · ${mode}`,
   live?`Баланс ${money(positions.balance)} · слоты ${positions.rows.filter(row=>row.active).length}/${positions.rows.length} · автобай ${global===true?'включён':global===false?'выключен':'не проверен'}`:'Баланс и слоты сейчас недоступны.',
-  live&&store.allMarkets?`Все три площадки · ${positions.rows.filter(row=>row.active&&row.allMarkets&&row.quantity===1).length}/${positions.rows.length} слотов`:null,
+  live&&store.allMarkets?`Все три площадки · ${positions.rows.filter(row=>row.active&&row.threeOn&&row.quantity===1).length}/${positions.rows.length} слотов`:null,
+  live&&store.allMarkets&&positions.rows.some(row=>row.active&&row.threeOn&&!row.allMarkets)?
+   'Дополнительные настройки · №'+positions.rows.flatMap((row,i)=>row.active&&row.threeOn&&!row.allMarkets?[i+1]:[]).join(', ')+' · /positions':null,
   successful?.date ? `Успешный пересчёт · ${dateText(successful.date)}` : 'Успешного пересчёта пока нет',
   progressText(run),lessonText(run),
   report?.status==='error' ? `Сбой пересчёта · ${report.reason||'причина неизвестна'}${report.retryPending?' · повтор запланирован':''}` : null,

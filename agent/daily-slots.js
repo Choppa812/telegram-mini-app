@@ -2,7 +2,7 @@ import {applyPortfolio, BASE_PORTFOLIO, loadPortfolio} from './portfolio.js';
 import {dailyReport} from './control.js';
 import {createHash} from 'node:crypto';
 import {deferOrder,scheduleReserve} from './reserve-apply.js';
-import {buySwitches,matchesVenue,knownBuySwitches,venueFlags} from './value-policy.js';
+import {buySwitches,matchesVenue,knownBuySwitches,venueFlags,threeSwitchesOn} from './value-policy.js';
 import {readSatellite} from './satellite.js';
 
 const dayOf = date => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
@@ -142,8 +142,8 @@ export async function checkDailySlots({message,store,send,enqueue,key,notifyOnEr
             const result=await reader('/user/subscriptions',{},key,'token');
             if(!result?.ok||!Array.isArray(result.data))throw Error('ACCOUNT_READ_FAILED');
             const live=result.data.filter(s=>s.portalsAutobuy===true);
-            const joint=live.filter(s=>s.portalsAutobuyQuantity===1&&Number(s.portalsAutobuyMaxPrice)>0&&matchesVenue(s,'all'));
-            const summary={active:live.length,all:joint.length,total:result.data.length};
+            const joint=live.filter(s=>s.portalsAutobuyQuantity===1&&Number(s.portalsAutobuyMaxPrice)>0&&threeSwitchesOn(s));
+            const summary={active:live.length,all:joint.length,total:result.data.length,extra:joint.filter(s=>!matchesVenue(s,'all')).length};
             console.info('Black venue verification '+JSON.stringify(summary));
             details.push(`По API включено ${summary.active}/${summary.total} · на всех трёх площадках ${summary.all}`);
           }catch{details.push('Сбой итоговой сверки площадок. Проверьте /positions.');}

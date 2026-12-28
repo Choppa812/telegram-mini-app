@@ -25,6 +25,12 @@ export function knownBuySwitches(slot){
 export const sameBuySwitches=(slot,flags)=>knownBuySwitches(slot)&&knownBuySwitches(flags)&&
  buySwitches.every(k=>typeof flags[k]==='boolean'&&slot[k]===flags[k]);
 export const matchesVenue=(s,venue)=>supportsBidVenue(venue)&&sameBuySwitches(s,venueFlags(venue));
+// Display the three explicit booleans independently of any extra fields.
+// This is not a write guard. Never use it to adopt or update a subscription.
+export const threeSwitchesOn=slot=>buySwitches.every(k=>slot?.[k]===true);
+const extraSwitches=slot=>Object.keys(slot).filter(k=>/^autobuy[a-z]{1,24}$/i.test(k)&&
+ !buySwitches.includes(k)&&(k==='autobuyTonnel'?typeof slot[k]!=='boolean':slot[k]!==false))
+ .slice(0,3).map(k=>k+(slot[k]===true?' включён':slot[k]==null?' без значения':' нестандартный тип'));
 
 export function buyVenueStatus(slot){
  const markets=[],missing=[];
@@ -34,7 +40,7 @@ export function buyVenueStatus(slot){
  }
  const summary=[markets.join(', ')||(missing.length?'нет подтверждённых':'нет'),
   ...(missing.length?['нет данных по '+missing.join(', ')]:[]),
-  ...(!knownBuySwitches(slot)?['неизвестный или некорректный флаг автопокупки']:[])].join(' · ');
+  ...(!knownBuySwitches(slot)?[extraSwitches(slot).join(', ')||'нестандартные настройки']:[])].join(' · ');
  return {markets,summary};
 }
 

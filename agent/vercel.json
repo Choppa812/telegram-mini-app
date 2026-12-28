@@ -23,10 +23,6 @@
     {
       "path": "/api/daily-retry",
       "schedule": "0 17 * * *"
-    },
-    {
-      "path": "/api/refill-once",
-      "schedule": "0 5 * * *"
     }
   ],
   "functions": {

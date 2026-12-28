@@ -77,9 +77,12 @@ test('position overview reads selected venues independently of the global switch
  assert.deepEqual(result.rows[0].markets,['Telegram','Portals','MRKT']);
  const text=positionsText(result);
  assert.match(text,/глобальный автобай выкл/);
- assert.match(text,/все три площадки .*1\/3/);
+ assert.match(text,/все три площадки .*2\/3/);
+ assert.equal(result.rows[2].allMarkets,false);
+ assert.equal(result.rows[2].threeOn,true);
+ assert.match(text,/Дополнительные настройки · №3/);
  assert.match(text,/Gift \/ One \/ Black .*19\.00 TON × 1 \[Telegram, Portals, MRKT\]/);
- assert.match(text,/неизвестный или некорректный флаг/);
+ assert.match(text,/autobuyNew включён/);
 });
 
 test('shared quote explains one price and pooled observations without claiming historical fills',()=>{

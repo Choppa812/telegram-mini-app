@@ -1,6 +1,6 @@
 import { readSatellite } from './satellite.js';
 import { fetchReadWithRetry } from './read-retry.js';
-import { buyVenueStatus, matchesVenue, venueLabel } from './value-policy.js';
+import { buyVenueStatus, matchesVenue, threeSwitchesOn, venueLabel } from './value-policy.js';
 
 const BASE = 'https://gift-satellite.dev/api';
 
@@ -11,7 +11,7 @@ export async function readPositions(key, fetcher=fetch) {
     const {markets,summary}=buyVenueStatus(s);
     return {name:s.subscriptionName??'',collection:s.collectionName,models:s.modelNames??[],backdrops:s.backdropNames??[],
       active:s.portalsAutobuy===true,maxPrice:s.portalsAutobuyMaxPrice,quantity:s.portalsAutobuyQuantity,
-      markets,marketSummary:summary,allMarkets:matchesVenue(s,'all')};
+      markets,marketSummary:summary,allMarkets:matchesVenue(s,'all'),threeOn:threeSwitchesOn(s)};
   });
   return {ok:true,balance:profile.data?.tonBalance??null,limit:profile.data?.subscriptionLimit??null,
     autobuyEnabled:profile.data?.isAutobuyEnabled??null,rows,writesPerformed:0};
@@ -23,7 +23,8 @@ export function positionsText(result, filter='') {
   const rows=result.rows.map((s,i)=>({s,i})).filter(({s})=>!filter||s.collection?.toLowerCase().includes(filter.toLowerCase()));
   const active=rows.filter(({s})=>s.active);
   return [`Gift Satellite — текущие слоты. Баланс ${f(result.balance)} TON. Слотов ${result.rows.length}/${result.limit??'?'}, глобальный автобай ${result.autobuyEnabled===null?'?':result.autobuyEnabled?'вкл':'выкл'}.`,
-    ...(active.length?[`Во включённых слотах выбраны все три площадки (${venueLabel('all')}) — ${active.filter(({s})=>s.allMarkets).length}/${active.length}. Лимит и количество общие для площадок одного слота.`]:[]),
+    ...(active.length?[`Во включённых слотах выбраны все три площадки (${venueLabel('all')}) — ${active.filter(({s})=>s.threeOn).length}/${active.length}. Лимит и количество общие для площадок одного слота.`]:[]),
+    ...(active.some(({s})=>s.threeOn&&!s.allMarkets)?[`Дополнительные настройки · №${active.filter(({s})=>s.threeOn&&!s.allMarkets).map(({i})=>i+1).join(', ')}. Автоматическую перезапись исключил.`]:[]),
     ...rows.map(({s,i})=>{
       const models=s.models.length===1?s.models[0]:!s.models.length?'любые модели':filter?s.models.join(', '):`моделей — ${s.models.length}`;
       return `${i+1}. ${s.collection||'пустой слот'} / ${models} / ${s.backdrops.join(', ')||'любой фон'} · ${s.active?'автобай':'без автобая'} ${f(s.maxPrice)} TON × ${s.quantity??'?'} [${s.marketSummary??s.markets.join(', ')}]`;
